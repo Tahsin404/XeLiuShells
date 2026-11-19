@@ -40,7 +40,7 @@ Column {
                         icon: "",
                         name: "Log Out",
                         hColor: Theme.accent,
-                        cmd: "hyprctl dispatch exit"
+                        cmd: "$HOME/.config/quickshell/scripts/hypr.sh exit"
                     },
                     {
                         icon: "",
@@ -58,7 +58,7 @@ Column {
                         icon: "",
                         name: "Restart Shell",
                         hColor: Theme.accent,
-                        cmd: "hyprctl dispatch exec \"bash -c 'killall -9 quickshell; sleep 0.3; quickshell &'\""
+                        cmd: "$HOME/.config/quickshell/scripts/hypr.sh exec \"bash -c 'killall -9 quickshell; sleep 0.3; quickshell &'\""
                     },
                     {
                         icon: "",
@@ -70,7 +70,7 @@ Column {
                         icon: "",
                         name: "Screen Off",
                         hColor: Theme.accent,
-                        cmd: "hyprctl dispatch dpms off"
+                        cmd: "$HOME/.config/quickshell/scripts/hypr.sh dpms off"
                     },
                     {
                         icon: "",

@@ -340,7 +340,7 @@ Item {
                 color: Theme.error
                 font.family: Theme.fontName
                 font.pixelSize: 11
-                text: !GlobalState.keybindsSourceConfigured ? "Add to hyprland.conf: source = ~/.local/state/xeliushells/hypr/quickshell_binds.conf" : ("Conflict in user config: " + GlobalState.keybindConflicts[0])
+                text: !GlobalState.keybindsSourceConfigured ? GlobalState.keybindsSourceHint : ("Conflict in user config: " + GlobalState.keybindConflicts[0])
             }
         }
 

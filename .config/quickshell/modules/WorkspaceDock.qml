@@ -107,7 +107,7 @@ Scope {
                         onMorphRequested: dockScope.activeMenuId = workspaceId
                         onRequestClose: dockScope.activeMenuId = -1
                         onNodeClicked: function (wsId) {
-                            Hyprland.dispatch("workspace " + wsId);
+                            Backend.run("$HOME/.config/quickshell/scripts/hypr.sh workspace " + wsId);
                         }
                     }
                 }

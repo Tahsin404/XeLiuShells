@@ -13,7 +13,7 @@ RowLayout {
 
     signal requestClose
 
-    readonly property bool isCommandMode: searchInput.text.trim().startsWith(">")
+    property bool isCommandMode: false
     property bool keyboardNavActive: false
     property real lastMouseX: -1
     property real lastMouseY: -1
@@ -22,11 +22,10 @@ RowLayout {
     Connections {
         target: Backend
         function onCandidateWallpapersFound(files) {
-            let raw = searchInput.text.trim();
-            if (!raw.toLowerCase().startsWith(">") || !GlobalState.filteredAppsModel)
+            if (!root.isCommandMode || !GlobalState.filteredAppsModel)
                 return;
 
-            let cmdBody = raw.substring(1).trim();
+            let cmdBody = searchInput.text.replace(/^>+\s*/, "").trim();
             if (!cmdBody.toLowerCase().startsWith("install wallpaper"))
                 return;
 
@@ -63,6 +62,76 @@ RowLayout {
 
             resultsList.currentIndex = GlobalState.filteredAppsModel.count > 0 ? 0 : -1;
         }
+
+        function onCandidateFontsFound(fonts, mode) {
+            if (!root.isCommandMode || !GlobalState.filteredAppsModel)
+                return;
+
+            let cmdBody = searchInput.text.replace(/^>+\s*/, "").trim();
+            if (!cmdBody.toLowerCase().startsWith("ui font"))
+                return;
+
+            GlobalState.filteredAppsModel.clear();
+
+            // Always show the two mode switch flags at the top when no flag is locked yet
+            let arg = cmdBody.substring("ui font".length).trim();
+            let argLower = arg.toLowerCase();
+            let hasExplicitFlag = argLower.startsWith("--asset") || argLower.startsWith("-a") || argLower.startsWith("--system") || argLower.startsWith("-s");
+
+            if (!hasExplicitFlag) {
+                GlobalState.filteredAppsModel.append({
+                    name: "--asset",
+                    description: "Browse packaged fonts in ~/.config/quickshell/assets/fonts",
+                    icon: "\uf031",
+                    execCmd: "__CMD_FONT_FLAG__:--asset ",
+                    searchTags: "",
+                    isCommand: true,
+                    score: 1000002
+                });
+                GlobalState.filteredAppsModel.append({
+                    name: "--system",
+                    description: "Browse installed Linux system fonts",
+                    icon: "\uf031",
+                    execCmd: "__CMD_FONT_FLAG__:--system ",
+                    searchTags: "",
+                    isCommand: true,
+                    score: 1000001
+                });
+            }
+
+            for (let i = 0; i < fonts.length; i++) {
+                let f = fonts[i].trim();
+                if (f === "")
+                    continue;
+
+                if (mode === "system") {
+                    let isCurrentSys = (Config.ui && Config.ui.systemFont === f);
+                    GlobalState.filteredAppsModel.append({
+                        name: f + (isCurrentSys ? " [Active]" : ""),
+                        description: "System font family — Press Enter to apply",
+                        icon: "\uf031",
+                        execCmd: "__CMD_SET_SYSTEM_FONT__:" + f,
+                        searchTags: "",
+                        isCommand: true,
+                        score: 999999 - i
+                    });
+                } else {
+                    let cleanName = f.replace(/\.(ttf|otf)$/i, "");
+                    let isCurrentAsset = (Config.ui && (!Config.ui.systemFont || Config.ui.systemFont === "") && Config.ui.fontFile === f);
+                    GlobalState.filteredAppsModel.append({
+                        name: cleanName + (isCurrentAsset ? " [Active]" : ""),
+                        description: "Packaged asset font (" + f + ") — Press Enter to apply",
+                        icon: "\uf031",
+                        execCmd: "__CMD_SET_ASSET_FONT__:" + f,
+                        searchTags: "",
+                        isCommand: true,
+                        score: 999999 - i
+                    });
+                }
+            }
+
+            resultsList.currentIndex = GlobalState.filteredAppsModel.count > 0 ? 0 : -1;
+        }
     }
 
     function updateSearch(rawText) {
@@ -73,9 +142,12 @@ RowLayout {
         let trimmed = rawText.trim();
 
         // --- 1. COMMAND MODE (Triggered by '>') ---
-        if (trimmed.startsWith(">")) {
-            let cmdQuery = trimmed.substring(1).trim();
+        if (root.isCommandMode) {
+            let cmdQuery = trimmed.replace(/^>+\s*/, "").trim();
             let cmdLower = cmdQuery.toLowerCase();
+
+            let currentUiFont = Theme.fontName || "Default";
+            let currentIconFont = Theme.iconFontName || Theme.fontName || "Default";
 
             // A. Live file scanner when typing "> install wallpaper ..."
             if (cmdLower.startsWith("install wallpaper")) {
@@ -106,48 +178,39 @@ RowLayout {
                 return;
             }
 
-            // B. Parameterized UI Font command: "> font <Family>"
-            if (cmdLower.startsWith("font ")) {
-                let fontArg = cmdQuery.substring("font".length).trim();
-                if (fontArg !== "") {
-                    GlobalState.filteredAppsModel.append({
-                        name: "Set UI Font: " + fontArg,
-                        description: "Current UI Font: " + Config.ui.uiFont + " (Press Enter to apply)",
-                        icon: "\uf031",
-                        execCmd: "__CMD_SET_UI_FONT__:" + fontArg,
-                        searchTags: "",
-                        isCommand: true,
-                        score: 1000000
-                    });
-                    resultsList.currentIndex = 0;
-                    return;
+            // B. Live UI Font browser with --asset (-a) and --system (-s) flags: "> ui font ..."
+            if (cmdLower === "ui font" || cmdLower.startsWith("ui font ")) {
+                let arg = cmdQuery.substring("ui font".length).trim();
+                let argLower = arg.toLowerCase();
+                let mode = "asset";
+                let filterQuery = arg;
+
+                if (argLower === "--system" || argLower === "-s") {
+                    mode = "system";
+                    filterQuery = "";
+                } else if (argLower.startsWith("--system ")) {
+                    mode = "system";
+                    filterQuery = arg.substring("--system".length).trim();
+                } else if (argLower.startsWith("-s ")) {
+                    mode = "system";
+                    filterQuery = arg.substring("-s".length).trim();
+                } else if (argLower === "--asset" || argLower === "-a") {
+                    mode = "asset";
+                    filterQuery = "";
+                } else if (argLower.startsWith("--asset ")) {
+                    mode = "asset";
+                    filterQuery = arg.substring("--asset".length).trim();
+                } else if (argLower.startsWith("-a ")) {
+                    mode = "asset";
+                    filterQuery = arg.substring("-a".length).trim();
                 }
+
+                Backend.scanCandidateFonts(mode, filterQuery);
+                return;
             }
 
-            // C. Parameterized Icon Font command: "> icon font <Family>"
-            if (cmdLower.startsWith("icon font ")) {
-                let iconFontArg = cmdQuery.substring("icon font".length).trim();
-                if (iconFontArg !== "") {
-                    GlobalState.filteredAppsModel.append({
-                        name: "Set Icon Font: " + iconFontArg,
-                        description: "Current Icon Font: " + Config.ui.iconFont + " (Must be a Nerd Font)",
-                        icon: "\uf031",
-                        execCmd: "__CMD_SET_ICON_FONT__:" + iconFontArg,
-                        searchTags: "",
-                        isCommand: true,
-                        score: 1000000
-                    });
-                    resultsList.currentIndex = 0;
-                    return;
-                }
-            }
-
-            let kittyState = Config.sync.syncKitty ? "ON" : "OFF (Frozen)";
-            let hyprState = Config.sync.syncHyprland ? "ON" : "OFF (Frozen)";
-            let glassState = Config.sync.syncGlassEffects ? "ON" : "OFF";
-            let nvimState = Config.sync.syncNeovim ? "ON" : "OFF (Frozen)";
-            let gtkState = Config.sync.syncGtk ? "ON" : "OFF (Frozen)";
-            let clkFmt = Config.localization.clockFormat === "24h" ? "24h" : "12h";
+            let is24h = (Config.ui && Config.ui.clockFormat && !Config.ui.clockFormat.includes("AP") && !Config.ui.clockFormat.includes("ap"));
+            let clkFmt = is24h ? "24h" : "12h";
 
             let systemCommands = [
                 {
@@ -193,18 +256,11 @@ RowLayout {
                     matchKey: "clock format time 12h 24h am pm"
                 },
                 {
-                    name: "UI Font (" + Config.ui.uiFont + ")",
-                    description: "Type '> font <Name>' to change UI text font",
+                    name: "UI font (" + currentUiFont + ")",
+                    description: "Browse packaged (--asset) or installed (--system) UI fonts",
                     icon: "\uf031",
                     execCmd: "__CMD_FONT_PROMPT__",
-                    matchKey: "font ui text family typography"
-                },
-                {
-                    name: "Icon Font (" + Config.ui.iconFont + ")",
-                    description: "Type '> icon font <Name>' to change Nerd Font icons",
-                    icon: "\uf031",
-                    execCmd: "__CMD_ICON_FONT_PROMPT__",
-                    matchKey: "icon font nerd symbols glyphs"
+                    matchKey: "ui font text family typography asset system"
                 },
                 {
                     name: "Edit config",
@@ -290,7 +346,7 @@ RowLayout {
             return;
         }
         if (execCmd === "__CMD_INSTALL_PROMPT__") {
-            searchInput.text = "> install wallpaper ~/Downloads/";
+            searchInput.text = "install wallpaper ~/Downloads/";
             searchInput.cursorPosition = searchInput.text.length;
             searchInput.forceActiveFocus();
             return;
@@ -301,22 +357,28 @@ RowLayout {
             return;
         }
         if (execCmd === "__CMD_FONT_PROMPT__") {
-            searchInput.text = "> font ";
+            searchInput.text = "ui font ";
             searchInput.cursorPosition = searchInput.text.length;
             searchInput.forceActiveFocus();
             return;
         }
-        if (execCmd === "__CMD_ICON_FONT_PROMPT__") {
-            searchInput.text = "> icon font ";
+        if (execCmd.startsWith("__CMD_FONT_FLAG__:")) {
+            let flagStr = execCmd.substring("__CMD_FONT_FLAG__:".length);
+            searchInput.text = "ui font " + flagStr;
             searchInput.cursorPosition = searchInput.text.length;
             searchInput.forceActiveFocus();
             return;
         }
-        if (execCmd.startsWith("__CMD_SET_UI_FONT__:")) {
-            let fName = execCmd.substring("__CMD_SET_UI_FONT__:".length);
-            Backend.setUiFont(fName);
-            searchInput.text = "> ";
-            searchInput.cursorPosition = searchInput.text.length;
+        if (execCmd.startsWith("__CMD_SET_ASSET_FONT__:")) {
+            let fFile = execCmd.substring("__CMD_SET_ASSET_FONT__:".length);
+            Backend.applyAssetFont(fFile);
+            root.requestClose();
+            return;
+        }
+        if (execCmd.startsWith("__CMD_SET_SYSTEM_FONT__:")) {
+            let fFam = execCmd.substring("__CMD_SET_SYSTEM_FONT__:".length);
+            Backend.applySystemFont(fFam);
+            root.requestClose();
             return;
         }
         if (execCmd.startsWith("__CMD_SET_ICON_FONT__:")) {
@@ -331,7 +393,8 @@ RowLayout {
             return;
         }
         if (execCmd === "__CMD_TOGGLE_CLOCK__") {
-            Config.localization.clockFormat = (Config.localization.clockFormat === "24h") ? "12h" : "24h";
+            let isCurrently24h = (Config.ui.clockFormat && !Config.ui.clockFormat.includes("AP") && !Config.ui.clockFormat.includes("ap"));
+            Config.ui.clockFormat = isCurrently24h ? "h:mm AP" : "HH:mm";
             Config.save();
             refreshCommandListInPlace();
             return;
@@ -356,11 +419,12 @@ RowLayout {
         root.requestClose();
     }
 
-onVisibleChanged: {
+    onVisibleChanged: {
         if (visible && !GlobalState.isWallpaperMode && !GlobalState.isKeybindsMode && !GlobalState.isSyncMode) {
             root.keyboardNavActive = false;
             root.lastMouseX = -1;
             root.lastMouseY = -1;
+            root.isCommandMode = false;
             searchInput.text = "";
             updateSearch("");
             searchInput.forceActiveFocus();
@@ -405,7 +469,7 @@ onVisibleChanged: {
         onCurrentGifIndexChanged: updateDotWindow()
         onGifListChanged: updateDotWindow()
 
-          Process {
+        Process {
             id: loadGifsProc
             running: true
             command: ["bash", "-c", "idx=$(cat \"$HOME/.local/state/xeliushells/gif_index\" 2>/dev/null || echo 4); " + "echo \"IDX:$idx\"; " + "find \"$HOME/.config/quickshell/assets/gifs\" -maxdepth 1 -type f -iname '*.gif' 2>/dev/null | sort -V"]
@@ -762,7 +826,7 @@ onVisibleChanged: {
                 spacing: 10
 
                 Text {
-                    text: root.isCommandMode ? "" : ""
+                    text: root.isCommandMode ? "\uf054" : "\uf002"
                     color: Theme.accent
                     font.family: Theme.iconFontName
                     font.pixelSize: 18
@@ -779,14 +843,32 @@ onVisibleChanged: {
                     clip: true
 
                     Text {
-                        text: "Search apps or type '>' for commands..."
+                        text: root.isCommandMode ? "Type a command (Backspace to exit)..." : "Search apps or type '>' for commands..."
                         color: Theme.textMuted
                         font.family: Theme.fontName
-                        font.pixelSize: 16
-                        visible: !searchInput.text && !searchInput.activeFocus
+                        font.pixelSize: 13
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: !searchInput.text
                     }
 
-                    onTextChanged: root.updateSearch(text)
+                    onTextChanged: {
+                        // Consume leading '>' and activate Command Mode cleanly
+                        if (text.startsWith(">")) {
+                            root.isCommandMode = true;
+                            text = text.replace(/^>+\s*/, "");
+                            return;
+                        }
+                        root.updateSearch(text);
+                    }
+
+                    Keys.onPressed: event => {
+                        // Press Backspace in an empty command bar to exit Command Mode back to App Search
+                        if (event.key === Qt.Key_Backspace && root.isCommandMode && searchInput.text === "") {
+                            root.isCommandMode = false;
+                            root.updateSearch("");
+                            event.accepted = true;
+                        }
+                    }
 
                     Keys.onDownPressed: event => {
                         let count = resultsList.count;
@@ -812,14 +894,36 @@ onVisibleChanged: {
                         if (GlobalState.filteredAppsModel && resultsList.currentIndex >= 0 && resultsList.currentIndex < resultsList.count) {
                             let item = GlobalState.filteredAppsModel.get(resultsList.currentIndex);
                             if (item.execCmd === "__CMD_INSTALL_PROMPT__") {
-                                searchInput.text = "> install wallpaper ~/Downloads/";
+                                root.isCommandMode = true;
+                                searchInput.text = "install wallpaper ~/Downloads/";
                                 searchInput.cursorPosition = searchInput.text.length;
                             } else if (item.execCmd.startsWith("__CMD_INSTALL_FILE__:")) {
+                                root.isCommandMode = true;
                                 let targetPath = item.execCmd.substring("__CMD_INSTALL_FILE__:".length);
-                                searchInput.text = "> install wallpaper " + targetPath;
+                                searchInput.text = "install wallpaper " + targetPath;
+                                searchInput.cursorPosition = searchInput.text.length;
+                            } else if (item.execCmd === "__CMD_FONT_PROMPT__") {
+                                root.isCommandMode = true;
+                                searchInput.text = "ui font ";
+                                searchInput.cursorPosition = searchInput.text.length;
+                            } else if (item.execCmd.startsWith("__CMD_FONT_FLAG__:")) {
+                                root.isCommandMode = true;
+                                let flagStr = item.execCmd.substring("__CMD_FONT_FLAG__:".length);
+                                searchInput.text = "ui font " + flagStr;
+                                searchInput.cursorPosition = searchInput.text.length;
+                            } else if (item.execCmd.startsWith("__CMD_SET_ASSET_FONT__:")) {
+                                root.isCommandMode = true;
+                                let fFile = item.execCmd.substring("__CMD_SET_ASSET_FONT__:".length);
+                                searchInput.text = "ui font --asset " + fFile;
+                                searchInput.cursorPosition = searchInput.text.length;
+                            } else if (item.execCmd.startsWith("__CMD_SET_SYSTEM_FONT__:")) {
+                                root.isCommandMode = true;
+                                let fFam = item.execCmd.substring("__CMD_SET_SYSTEM_FONT__:".length);
+                                searchInput.text = "ui font --system " + fFam;
                                 searchInput.cursorPosition = searchInput.text.length;
                             } else if (item.isCommand) {
-                                searchInput.text = "> " + item.name;
+                                root.isCommandMode = true;
+                                searchInput.text = item.name;
                                 searchInput.cursorPosition = searchInput.text.length;
                             }
                         }
@@ -844,8 +948,8 @@ onVisibleChanged: {
                         }
 
                         let raw = searchInput.text.trim();
-                        if (raw.startsWith(">")) {
-                            let cmdBody = raw.substring(1).trim();
+                        if (root.isCommandMode) {
+                            let cmdBody = searchInput.text.trim();
                             let cmdLower = cmdBody.toLowerCase();
 
                             if (cmdLower === "wallpaper" || cmdLower === "wallpapers") {
@@ -853,7 +957,7 @@ onVisibleChanged: {
                             } else if (cmdLower === "keybinds" || cmdLower === "keybind") {
                                 GlobalState.isKeybindsMode = true;
                             } else if (cmdLower === "sync" || cmdLower === "sync theme") {
-                              GlobalState.isSyncMode = true;
+                                GlobalState.isSyncMode = true;
                             } else if (cmdLower.startsWith("install wallpaper ")) {
                                 let explicitPath = cmdBody.substring("install wallpaper ".length).trim();
                                 if (explicitPath !== "" && !explicitPath.endsWith("/")) {

@@ -2,8 +2,14 @@
 # Scrapes system desktop files and caches them as TSV: Name \t Icon \t ExecCommand \t SearchTags
 CACHE_FILE="$HOME/.cache/quickshell_apps.tsv"
 
-if [ ! -f "$CACHE_FILE" ]; then
+# Rebuild cache if it doesn't exist, OR if the application folders were modified more recently than the cache
+if [ ! -f "$CACHE_FILE" ] ||
+  [ /usr/share/applications -nt "$CACHE_FILE" ] 2>/dev/null ||
+  [ "$HOME/.local/share/applications" -nt "$CACHE_FILE" ] 2>/dev/null; then
+
   >"$CACHE_FILE"
+
+  # ... (keep the rest of your find and grep logic exactly the same below this)
 
   find /usr/share/applications ~/.local/share/applications -name "*.desktop" 2>/dev/null | while read -r file; do
     # Skip apps meant to be hidden

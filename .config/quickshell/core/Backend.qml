@@ -7,6 +7,7 @@ import "../core"
 Item {
     id: backendEngine
     signal candidateWallpapersFound(var files)
+    signal candidateFontsFound(var fonts, string mode)
     // --- 1. CENTRALIZED COMMAND RUNNER ---
     Process {
         id: globalCmd
@@ -305,6 +306,28 @@ Item {
             }
         }
     }
+
+    // Live-scans ~/.config/quickshell/assets/fonts for bundled .ttf/.otf files
+    Process {
+        id: candidateFontsProcess
+        property string activeQuery: ""
+        stdout: StdioCollector {
+            onStreamFinished: {
+                let out = text.trim();
+                let allFiles = out === "" ? [] : out.split("\n");
+                let q = candidateFontsProcess.activeQuery.toLowerCase();
+                let matched = [];
+                for (let i = 0; i < allFiles.length; i++) {
+                    let f = allFiles[i].trim();
+                    if (f !== "" && (q === "" || f.toLowerCase().includes(q))) {
+                        matched.push(f);
+                    }
+                }
+                backendEngine.candidateFontsFound(matched, "asset");
+            }
+        }
+    }
+
     Process {
         id: appLauncherProcess
     }
@@ -356,7 +379,7 @@ Item {
         property string targetExec: ""
         property string jsonBuffer: ""
 
-        command: ["bash", "-c", "hyprctl clients -j"]
+        command: ["bash", "-c", "$HOME/.config/quickshell/scripts/hypr.sh clients-json"]
         stdout: SplitParser {
             onRead: data => {
                 clientCheckProcess.jsonBuffer += data;
@@ -381,7 +404,7 @@ Item {
                 } catch (e) {}
 
                 if (foundWorkspace !== -1) {
-                    backendEngine.run("hyprctl dispatch workspace " + foundWorkspace);
+                    backendEngine.run("$HOME/.config/quickshell/scripts/hypr.sh workspace " + foundWorkspace);
                 } else {
                     appLauncherProcess.command = ["bash", "-c", targetExec + " &"];
                     appLauncherProcess.running = true;
@@ -453,29 +476,41 @@ Item {
         backendEngine.run(term + " -e bash -c '${EDITOR:-nvim} \"" + cfgPath + "\"'");
     }
 
-    function setUiFont(fontFamily) {
-        let target = fontFamily.trim();
-        if (target === "")
-            return;
-        let families = Qt.fontFamilies();
-        let matched = "";
-        for (let i = 0; i < families.length; i++) {
-            if (families[i].toLowerCase() === target.toLowerCase()) {
-                matched = families[i];
-                break;
+    function scanCandidateFonts(mode, query) {
+        let q = (query || "").trim();
+        if (mode === "system") {
+            let families = Qt.fontFamilies();
+            let qLower = q.toLowerCase();
+            let matched = [];
+            for (let i = 0; i < families.length; i++) {
+                let fam = families[i];
+                if (qLower === "" || fam.toLowerCase().includes(qLower)) {
+                    matched.push(fam);
+                    if (matched.length >= 40)
+                        break;
+                }
             }
+            backendEngine.candidateFontsFound(matched, "system");
+        } else {
+            candidateFontsProcess.activeQuery = q;
+            candidateFontsProcess.command = ["bash", "-c", "find \"$HOME/.config/quickshell/assets/fonts\" -maxdepth 1 -type f \\( -iname '*.ttf' -o -iname '*.otf' \\) -printf '%f\\n' 2>/dev/null | sort -V"];
+            candidateFontsProcess.running = true;
         }
-        if (matched === "") {
-            backendEngine.run("command -v notify-send >/dev/null 2>&1 && notify-send -u critical 'XeLiuShells Font' 'Font not installed: " + target + "'");
-            return;
-        }
-        Config.ui.uiFont = matched;
-        Config.save();
-        backendEngine.run("command -v notify-send >/dev/null 2>&1 && notify-send 'XeLiuShells Font' 'UI font set to: " + matched + "'");
     }
 
-    function setIconFont(fontFamily) {
-        let target = fontFamily.trim();
+    function applyAssetFont(fileName) {
+        let target = (fileName || "").trim();
+        if (target === "")
+            return;
+        Config.ui.fontFile = target;
+        if (Config.ui.systemFont !== undefined)
+            Config.ui.systemFont = "";
+        Config.save();
+        backendEngine.run("command -v notify-send >/dev/null 2>&1 && notify-send 'XeLiuShells Font' 'Applied packaged font: " + target + "'");
+    }
+
+    function applySystemFont(fontFamily) {
+        let target = (fontFamily || "").trim();
         if (target === "")
             return;
         let families = Qt.fontFamilies();
@@ -487,15 +522,20 @@ Item {
             }
         }
         if (matched === "") {
-            backendEngine.run("command -v notify-send >/dev/null 2>&1 && notify-send -u critical 'XeLiuShells Icon Font' 'Font not installed: " + target + "'");
+            for (let i = 0; i < families.length; i++) {
+                if (families[i].toLowerCase().includes(target.toLowerCase())) {
+                    matched = families[i];
+                    break;
+                }
+            }
+        }
+        if (matched === "") {
+            backendEngine.run("command -v notify-send >/dev/null 2>&1 && notify-send -u critical 'XeLiuShells Font' 'System font not found: " + target + "'");
             return;
         }
-        if (!matched.toLowerCase().includes("nerd") && !matched.toLowerCase().includes("symbols")) {
-            backendEngine.run("command -v notify-send >/dev/null 2>&1 && notify-send -u critical 'XeLiuShells Icon Font' 'Warning: " + matched + " does not appear to be a Nerd Font!'");
-        }
-        Config.ui.iconFont = matched;
+        Config.ui.systemFont = matched;
         Config.save();
-        backendEngine.run("command -v notify-send >/dev/null 2>&1 && notify-send 'XeLiuShells Icon Font' 'Icon font set to: " + matched + "'");
+        backendEngine.run("command -v notify-send >/dev/null 2>&1 && notify-send 'XeLiuShells Font' 'Applied system font: " + matched + "'");
     }
 
     function smartLaunch(appName, execCmd) {
@@ -592,6 +632,9 @@ Item {
                     try {
                         let status = JSON.parse(raw);
                         GlobalState.keybindsSourceConfigured = (status.sourceConfigured !== false);
+                        if (status.sourceHint) {
+                            GlobalState.keybindsSourceHint = status.sourceHint;
+                        }
                         GlobalState.keybindConflicts = status.conflicts || [];
                     } catch (e) {
                         console.warn("Keybinds status JSON parse error:", e);

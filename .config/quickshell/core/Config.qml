@@ -128,8 +128,8 @@ Item {
             property JsonObject ui: JsonObject {
                 property bool useSystemFont: false
                 property string fontFile: "BigBlueTermPlusNerdFont-Regular.ttf"
+                property string systemFont: ""
                 property string fontFamily: "BigBlueTermPlus Nerd Font"
-                property string iconFontFile: "BigBlueTermPlusNerdFont-Regular.ttf"
                 property string clockFormat: "h:mm AP"
                 property string dateFormat: "dddd"
                 property int iconSize: 18

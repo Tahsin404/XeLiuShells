@@ -53,6 +53,7 @@ Item {
     property bool isKeybindsMode: false
     property bool isSyncMode: false
     property bool keybindsSourceConfigured: true
+    property string keybindsSourceHint: "Add to hyprland.lua: dofile(os.getenv(\"HOME\") .. \"/.local/state/xeliushells/hypr/quickshell_binds.lua\")"
     property bool isRecordingKeybind: false
     property var keybindConflicts: []
     property var wallpapersModel: null

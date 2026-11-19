@@ -67,7 +67,7 @@ Item {
     Process {
         id: fetchClientsProcess
         property string jsonBuffer: ""
-        command: ["bash", "-c", "hyprctl clients -j"]
+        command: ["bash", "-c", "$HOME/.config/quickshell/scripts/hypr.sh clients-json"]
         stdout: SplitParser {
             onRead: data => {
                 fetchClientsProcess.jsonBuffer += data;
