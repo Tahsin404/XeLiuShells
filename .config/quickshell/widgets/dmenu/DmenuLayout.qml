@@ -21,6 +21,11 @@ RowLayout {
     // Populates live file suggestions when the user is typing "> install wallpaper ..."
     Connections {
         target: Backend
+        function onAppsReloaded() {
+            if (!root.isCommandMode) {
+                root.updateSearch(searchInput.text);
+            }
+        }
         function onCandidateWallpapersFound(files) {
             if (!root.isCommandMode || !GlobalState.filteredAppsModel)
                 return;
@@ -302,8 +307,9 @@ RowLayout {
         for (let i = 0; i < GlobalState.allAppsModel.count; i++) {
             let app = GlobalState.allAppsModel.get(i);
             let tags = app.searchTags ? app.searchTags.toLowerCase() : "";
+            let execStr = app.execCmd ? app.execCmd.toLowerCase() : "";
 
-            if (query === "" || app.name.toLowerCase().includes(query) || tags.includes(query)) {
+            if (query === "" || app.name.toLowerCase().includes(query) || tags.includes(query) || execStr.includes(query)) {
                 tempArr.push({
                     name: app.name,
                     description: "",
@@ -428,6 +434,7 @@ RowLayout {
             searchInput.text = "";
             updateSearch("");
             searchInput.forceActiveFocus();
+            Backend.refreshApps();
             loadGifsProc.running = true;
         }
     }

@@ -8,6 +8,7 @@ Item {
     id: backendEngine
     signal candidateWallpapersFound(var files)
     signal candidateFontsFound(var fonts, string mode)
+    signal appsReloaded
     // --- 1. CENTRALIZED COMMAND RUNNER ---
     Process {
         id: globalCmd
@@ -213,23 +214,56 @@ Item {
         }
     }
 
-    // Fetches apps
+    // Replace fetchAppsProcess in Backend.qml with:
     Process {
         id: fetchAppsProcess
         command: ["bash", "-c", "$HOME/.config/quickshell/scripts/get_apps.sh"]
-        stdout: SplitParser {
-            onRead: data => {
-                let parts = data.trim().split("\t");
-                if (parts.length >= 3 && GlobalState.allAppsModel && GlobalState.filteredAppsModel) {
-                    let appObj = {
-                        "name": parts[0],
-                        "icon": parts[1],
-                        "execCmd": parts[2],
-                        "searchTags": parts[3] || ""
-                    };
-                    GlobalState.allAppsModel.append(appObj);
+        stdout: StdioCollector {
+            onStreamFinished: {
+                if (!GlobalState.allAppsModel)
+                    return;
+
+                let out = text.trim();
+                let lines = out === "" ? [] : out.split("\n");
+                let newItems = [];
+
+                for (let i = 0; i < lines.length; i++) {
+                    let parts = lines[i].trim().split("\t");
+                    if (parts.length >= 3) {
+                        newItems.push({
+                            "name": parts[0],
+                            "icon": parts[1],
+                            "execCmd": parts[2],
+                            "searchTags": parts[3] || ""
+                        });
+                    }
+                }
+
+                let isSame = (GlobalState.allAppsModel.count === newItems.length);
+                if (isSame) {
+                    for (let i = 0; i < newItems.length; i++) {
+                        let cur = GlobalState.allAppsModel.get(i);
+                        if (cur.name !== newItems[i].name || cur.execCmd !== newItems[i].execCmd || cur.searchTags !== newItems[i].searchTags) {
+                            isSame = false;
+                            break;
+                        }
+                    }
+                }
+
+                if (!isSame) {
+                    GlobalState.allAppsModel.clear();
+                    for (let i = 0; i < newItems.length; i++) {
+                        GlobalState.allAppsModel.append(newItems[i]);
+                    }
+                    backendEngine.appsReloaded();
                 }
             }
+        }
+    }
+
+    function refreshApps() {
+        if (GlobalState.allAppsModel && !fetchAppsProcess.running) {
+            fetchAppsProcess.running = true;
         }
     }
 
