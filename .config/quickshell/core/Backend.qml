@@ -2,6 +2,8 @@
 pragma Singleton
 import QtQuick
 import Quickshell.Io
+import Quickshell.Services.Pipewire
+import Quickshell.Services.UPower
 import "../core"
 
 Item {
@@ -19,13 +21,117 @@ Item {
         globalCmd.running = true;
     }
 
-    // --- 2. THE HEARTBEAT (Continuous Sync) ---
-    // Runs the init() function every 2 seconds to keep the UI perfectly synced with Linux
-    Timer {
-        interval: 2000
-        running: true
-        repeat: true
-        onTriggered: backendEngine.init()
+    readonly property var defaultAudioSink: Pipewire.defaultAudioSink
+    readonly property var defaultAudioSource: Pipewire.defaultAudioSource
+
+    PwObjectTracker {
+        objects: [Pipewire.defaultAudioSink, Pipewire.defaultAudioSource]
+    }
+
+    function syncSinkState() {
+        let sink = backendEngine.defaultAudioSink;
+        if (sink && sink.ready && sink.audio) {
+            let vol = sink.audio.volume;
+            if (vol !== undefined && !isNaN(vol)) {
+                GlobalState.currentVolume = Math.max(0.0, Math.min(1.0, vol));
+            }
+            GlobalState.volumeMuted = !!sink.audio.muted;
+        }
+    }
+
+    function syncSourceState() {
+        let src = backendEngine.defaultAudioSource;
+        if (src && src.ready && src.audio) {
+            GlobalState.micMuted = !!src.audio.muted;
+        }
+    }
+
+    Connections {
+        target: Pipewire
+        function onDefaultAudioSinkChanged() {
+            backendEngine.syncSinkState();
+        }
+
+        function onDefaultAudioSourceChanged() {
+            backendEngine.syncSourceState();
+        }
+    }
+
+    Connections {
+        target: backendEngine.defaultAudioSink
+        function onReadyChanged() {
+            backendEngine.syncSinkState();
+        }
+    }
+
+    Connections {
+        target: (backendEngine.defaultAudioSink && backendEngine.defaultAudioSink.audio) ? backendEngine.defaultAudioSink.audio : null
+        function onVolumeChanged() {
+            backendEngine.syncSinkState();
+        }
+        function onMutedChanged() {
+            backendEngine.syncSinkState();
+        }
+    }
+
+    Connections {
+        target: backendEngine.defaultAudioSource
+        function onReadyChanged() {
+            backendEngine.syncSourceState();
+        }
+    }
+
+    Connections {
+        target: (backendEngine.defaultAudioSource && backendEngine.defaultAudioSource.audio) ? backendEngine.defaultAudioSource.audio : null
+        function onMutedChanged() {
+            backendEngine.syncSourceState();
+        }
+    }
+
+    readonly property var laptopBattery: {
+        if (UPower.devices && UPower.devices.values) {
+            let devs = UPower.devices.values;
+            for (let i = 0; i < devs.length; i++) {
+                let d = devs[i];
+                if (d && d !== UPower.displayDevice && d.isPresent && d.isLaptopBattery) {
+                    return d;
+                }
+            }
+        }
+
+        if (UPower.displayDevice && UPower.displayDevice.isPresent && UPower.displayDevice.isLaptopBattery) {
+            return UPower.displayDevice;
+        }
+        return null;
+    }
+
+    function syncBatteryState() {
+        let bat = backendEngine.laptopBattery;
+        if (!bat) {
+            GlobalState.isLaptop = false;
+            return;
+        }
+        GlobalState.isLaptop = true;
+        let pct = bat.percentage;
+        if (pct !== undefined && !isNaN(pct)) {
+            GlobalState.batteryLevel = Math.max(0.0, Math.min(1.0, pct));
+        }
+    }
+
+    onLaptopBatteryChanged: syncBatteryState()
+
+    Connections {
+        target: backendEngine.laptopBattery
+        function onPercentageChanged() {
+            backendEngine.syncBatteryState();
+        }
+    }
+
+    Connections {
+        target: UPower.displayDevice
+        function onIsLaptopBatteryChanged() {
+            backendEngine.syncBatteryState();
+        }
     }
 
     // --- 3. CLOCK TICKER & CALENDAR HOLIDAY ENGINE ---
@@ -71,6 +177,7 @@ Item {
         GlobalState.timeString = Qt.formatTime(d, timeFmt);
         GlobalState.dayString = Qt.formatDate(d, dateFmt);
         GlobalState.upperDayString = GlobalState.dayString.toUpperCase();
+        GlobalState.todayKey = Qt.formatDate(d, "yyyy-MM-dd");
 
         var m = d.getMonth();
         var y = d.getFullYear();
@@ -139,12 +246,18 @@ Item {
         onTriggered: backendEngine.updateClockStrings()
     }
 
+    function refreshUtilityStates() {
+        if (!btSync.running)
+            btSync.running = true;
+        if (!dndSync.running)
+            dndSync.running = true;
+    }
+
     function init() {
-        btSync.running = true;
-        dndSync.running = true;
-        micSync.running = true;
-        batSync.running = true;
-        fetchVolumeProcess.running = true;
+        refreshUtilityStates();
+        syncSinkState();
+        syncSourceState();
+        syncBatteryState();
     }
 
     // Checks true Bluetooth state
@@ -165,34 +278,6 @@ Item {
         }
     }
 
-    // Checks true Microphone state
-    Process {
-        id: micSync
-        command: ["bash", "-c", "out=$(wpctl get-volume @DEFAULT_AUDIO_SOURCE@ 2>&1); [[ $out == *MUTED* || $out == *[Ee]rror* ]] && echo 'true' || echo 'false'"]
-        stdout: SplitParser {
-            onRead: data => GlobalState.micMuted = (data.trim() === 'true')
-        }
-    }
-    // Checks true Laptop Battery state & percentage (ignores wireless mouse/controller batteries)
-    Process {
-        id: batSync
-        command: ["bash", "-c", "for psy in /sys/class/power_supply/*; do " + "  [ -f \"$psy/type\" ] && [ \"$(cat \"$psy/type\" 2>/dev/null)\" = \"Battery\" ] || continue; " + "  [ \"$(cat \"$psy/scope\" 2>/dev/null)\" = \"Device\" ] && continue; " + "  if [ -f \"$psy/capacity\" ]; then " + "    echo \"true $(cat \"$psy/capacity\" 2>/dev/null)\"; exit 0; " + "  fi; " + "done; " + "echo \"false 0\""]
-        stdout: SplitParser {
-            onRead: data => {
-                let parts = data.trim().split(" ");
-                if (parts.length >= 2) {
-                    let isBat = (parts[0] === "true");
-                    GlobalState.isLaptop = isBat;
-                    if (isBat) {
-                        let cap = parseFloat(parts[1]);
-                        if (!isNaN(cap)) {
-                            GlobalState.batteryLevel = Math.max(0.0, Math.min(1.0, cap / 100.0));
-                        }
-                    }
-                }
-            }
-        }
-    }
     // --- 4. DMENU / APP LAUNCHER & WALLPAPER ENGINE ---
 
     // Reads your click history to dynamically sort recommended apps
@@ -505,8 +590,8 @@ Item {
     }
 
     function openConfigInEditor() {
-        let term = (Config.paths && Config.paths.terminalEmulator) ? Config.paths.terminalEmulator : "kitty";
-        let cfgPath = Config.configFilePath;
+        let term = (Config.system && Config.system.terminalEmulator) ? Config.system.terminalEmulator : "kitty";
+        let cfgPath = Config.configPath;
         backendEngine.run(term + " -e bash -c '${EDITOR:-nvim} \"" + cfgPath + "\"'");
     }
 
@@ -597,8 +682,9 @@ Item {
                     var valStr = parts[1].trim().split(" ")[0]; // Safely strip [MUTED]
                     var val = parseFloat(valStr);
                     if (!isNaN(val)) {
-                        GlobalState.currentVolume = val;
+                        GlobalState.currentVolume = Math.max(0.0, Math.min(1.0, val));
                     }
+                    GlobalState.volumeMuted = output.includes("[MUTED]");
                 }
             }
         }
@@ -617,7 +703,7 @@ Item {
                         GlobalState.hasBrightness = true;
                         var pct = parseFloat(parts[3].replace('%', ''));
                         if (!isNaN(pct)) {
-                            GlobalState.currentBrightness = pct / 100.0;
+                            GlobalState.currentBrightness = Math.max(0.0, Math.min(1.0, pct / 100.0));
                         }
                     }
                 }
@@ -625,8 +711,31 @@ Item {
         }
     }
 
+    property real pendingVolume: -1.0
+
+    function flushPendingVolume() {
+        if (volSetProc.running || backendEngine.pendingVolume < 0.0)
+            return;
+        let clamped = Math.max(0.0, Math.min(1.0, backendEngine.pendingVolume));
+        backendEngine.pendingVolume = -1.0;
+        volSetProc.command = ["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", clamped.toFixed(2)];
+        volSetProc.running = true;
+    }
+
     Process {
         id: volSetProc
+        onExited: {
+            if (backendEngine.pendingVolume >= 0.0 && !volWriteThrottle.running) {
+                backendEngine.flushPendingVolume();
+            }
+        }
+    }
+
+    Timer {
+        id: volWriteThrottle
+        interval: 35
+        repeat: false
+        onTriggered: backendEngine.flushPendingVolume()
     }
 
     Process {
@@ -636,8 +745,7 @@ Item {
     // Initialize media & theme states on startup
     Component.onCompleted: {
         void (Config.ready);
-        batSync.running = true;
-        fetchVolumeProcess.running = true;
+        init();
         fetchBrightnessProcess.running = true;
         loadSavedThemeProcess.running = true;
         loadKeybinds();
@@ -645,8 +753,13 @@ Item {
 
     // Abstracted setter functions for the UI Sliders to call
     function setVolume(pct) {
-        volSetProc.command = ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", pct];
-        volSetProc.running = true;
+        let num = parseFloat(pct);
+        if (isNaN(num))
+            return;
+        pendingVolume = Math.max(0.0, Math.min(1.0, num));
+        if (!volWriteThrottle.running) {
+            volWriteThrottle.start();
+        }
     }
 
     function setBrightness(pctString) {
@@ -654,7 +767,12 @@ Item {
         brightnessSetProc.running = true;
     }
     function syncVolume() {
-        fetchVolumeProcess.running = true;
+        let sink = backendEngine.defaultAudioSink;
+        if (sink && sink.ready && sink.audio) {
+            syncSinkState();
+        } else if (!fetchVolumeProcess.running) {
+            fetchVolumeProcess.running = true;
+        }
     }
     // --- KEYBINDS ENGINE (Driven by Config.keybinds) ---
     Process {

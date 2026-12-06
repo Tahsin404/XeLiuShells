@@ -16,6 +16,9 @@ Scope {
         if (GlobalState.utilityExpanded !== isExpanded) {
             GlobalState.utilityExpanded = isExpanded;
         }
+        if (isExpanded) {
+            Backend.refreshUtilityStates();
+        }
     }
 
     Connections {
@@ -45,16 +48,6 @@ Scope {
                     GlobalState.gpuLevel = parseFloat(parts[2]);
                 }
             }
-        }
-    }
-
-    // Triggers the script every 2.5 seconds only when the dashboard is open
-    Timer {
-        interval: 2500
-        running: utilityScope.isExpanded
-        repeat: true
-        onTriggered: {
-            hwMonitor.running = true;
         }
     }
 
@@ -101,16 +94,18 @@ Scope {
 
             Rectangle {
                 id: visiblePill
-                property bool isHovered: mouseArea.containsMouse
-
-                Component.onCompleted: {
-                    Backend.init();
+                property bool isHovered: mouseArea.containsMouse || trayStrip.isInteracting
+                onIsHoveredChanged: {
+                    if (isHovered) {
+                        Backend.refreshUtilityStates();
+                    }
                 }
+
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
 
                 width: utilityScope.isExpanded ? 360 : (isHovered ? 160 : 40)
-                height: utilityScope.isExpanded ? 750 : (isHovered ? 280 : 90)
+                height: utilityScope.isExpanded ? 750 : (isHovered ? (280 + (trayStrip.hasItems ? (trayStrip.implicitHeight + 12) : 0)) : 90)
 
                 color: Theme.bgBase
                 border.width: 2
@@ -208,7 +203,23 @@ Scope {
                             }
                         }
 
-                        QuickSettingsGrid {}
+                        ColumnLayout {
+                            anchors.fill: parent
+                            spacing: 12
+
+                            Item {
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+
+                                QuickSettingsGrid {}
+                            }
+
+                            SystemTrayStrip {
+                                id: trayStrip
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: implicitHeight
+                            }
+                        }
                     }
                 }
 

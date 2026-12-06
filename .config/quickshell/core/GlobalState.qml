@@ -41,6 +41,7 @@ Item {
     property string upperDayString: "..."
     property int currentMonth: 0
     property int currentYear: 0
+    property string todayKey: ""
     property var eventDates: []
     property var eventNames: ({})
     property string apiStatus: "API: Waiting..."
@@ -62,4 +63,5 @@ Item {
     property bool hasBrightness: false
     property real currentBrightness: 0.0
     property real currentVolume: -1.0
+    property bool volumeMuted: false
 }

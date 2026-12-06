@@ -1,4 +1,5 @@
 QuickSettingsGrid QuickSettingsGrid.qml
+SystemTrayStrip SystemTrayStrip.qml
 HardwareMonitors HardwareMonitors.qml
 PowerAndBattery PowerAndBattery.qml
 NotificationCenter NotificationCenter.qml

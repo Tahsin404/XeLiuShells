@@ -53,13 +53,15 @@ Scope {
             Rectangle {
                 id: visiblePill
 
+                readonly property bool enableCompactHover: true
+
                 property bool isHovered: mouseArea.containsMouse || hardwareControls.isSliderActive
 
                 anchors.left: parent.left
                 anchors.verticalCenter: parent.verticalCenter
 
-                width: mediaScope.isExpanded ? parent.width : (isHovered ? (parent.width / 4) : 40)
-                height: mediaScope.isExpanded ? parent.height : (isHovered ? (parent.height / 2) : 90)
+                width: mediaScope.isExpanded ? parent.width : (isHovered ? (enableCompactHover ? 260 : (parent.width / 4)) : 40)
+                height: mediaScope.isExpanded ? parent.height : (isHovered ? (enableCompactHover ? (GlobalState.hasBrightness ? 136 : 90) : (parent.height / 2)) : 90)
 
                 color: Theme.bgBase
                 radius: 20
@@ -115,6 +117,7 @@ Scope {
                     anchors.fill: parent
                     isExpanded: mediaScope.isExpanded
                     isHovered: visiblePill.isHovered
+                    compactMode: visiblePill.enableCompactHover
                 }
 
                 // ---------------------------------------------------------

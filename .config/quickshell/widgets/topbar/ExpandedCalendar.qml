@@ -272,10 +272,11 @@ Item {
                     delegate: Rectangle {
                         required property var model
                         readonly property string dateKey: Qt.formatDate(model.date, "yyyy-MM-dd")
+                        readonly property bool isToday: dateKey === GlobalState.todayKey
                         readonly property bool isHoliday: model.month === monthGrid.month && GlobalState.eventDates.indexOf(dateKey) !== -1
                         readonly property string holidayName: (isHoliday && GlobalState.eventNames[dateKey]) ? GlobalState.eventNames[dateKey] : ""
 
-                        color: dayMouseArea.containsMouse ? (model.today ? "transparent" : Theme.bgHover) : "transparent"
+                        color: dayMouseArea.containsMouse ? (isToday ? "transparent" : Theme.bgHover) : "transparent"
                         radius: 15
 
                         MouseArea {
@@ -317,7 +318,7 @@ Item {
                             height: 60
                             radius: 25
                             border.width: 2
-                            border.color: model.today ? Theme.textMain : "transparent"
+                            border.color: isToday ? Theme.textMain : "transparent"
                             color: "transparent"
                         }
                         Text {

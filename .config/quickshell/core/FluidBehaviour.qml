@@ -7,7 +7,7 @@ Behavior {
     property var easingType: Easing.OutBack
 
     NumberAnimation {
-        duration: parent.duration
-        easing.type: parent.easingType
+        duration: root.duration
+        easing.type: root.easingType
     }
 }
