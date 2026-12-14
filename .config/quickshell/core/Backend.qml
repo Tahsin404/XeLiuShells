@@ -11,6 +11,7 @@ Item {
     signal candidateWallpapersFound(var files)
     signal candidateFontsFound(var fonts, string mode)
     signal appsReloaded
+    signal clipboardHistoryLoaded(var entries, string status)
     // --- 1. CENTRALIZED COMMAND RUNNER ---
     Process {
         id: globalCmd
@@ -448,6 +449,191 @@ Item {
     }
 
     Process {
+        id: clipboardListProc
+        command: ["bash", "-c", "if [ -n \"$(pgrep -f '[w]l-paste.*cliphist' 2>/dev/null)\" ]; then echo '__WATCHER__:1'; else echo '__WATCHER__:0'; fi; if ! command -v cliphist >/dev/null 2>&1; then echo '__CLIPHIST_MISSING__'; exit 0; fi; out=$(cliphist list 2>/dev/null); if [ -z \"$out\" ]; then echo '__CLIPHIST_EMPTY__'; else printf '%s\\n' \"$out\" | head -n 100; fi"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                let lines = text.split("\n");
+                if (lines.length > 0 && lines[0].trim().startsWith("__WATCHER__:")) {
+                    GlobalState.clipboardWatcherActive = (lines[0].trim() === "__WATCHER__:1") || clipWatchTextProc.running || clipWatchImageProc.running;
+                    lines.shift();
+                }
+                let body = lines.join("\n").trim();
+                if (body === "__CLIPHIST_MISSING__") {
+                    backendEngine.clipboardHistoryLoaded([], "missing");
+                    return;
+                }
+                if (body === "" || body === "__CLIPHIST_EMPTY__") {
+                    backendEngine.clipboardHistoryLoaded([], "empty");
+                    return;
+                }
+
+                let items = [];
+                for (let i = 0; i < lines.length; i++) {
+                    let line = lines[i];
+                    let tabIdx = line.indexOf("\t");
+                    if (tabIdx <= 0)
+                        continue;
+                    let idStr = line.substring(0, tabIdx).trim();
+                    if (!/^\d+$/.test(idStr))
+                        continue;
+                    let preview = line.substring(tabIdx + 1).replace(/\r/g, "");
+                    let trimmedPreview = preview.trim();
+                    let isBinary = /^\[\[\s*binary data\b/i.test(trimmedPreview);
+                    let display = "";
+                    if (isBinary) {
+                        let meta = trimmedPreview.replace(/^\[\[\s*binary data\s*/i, "").replace(/\s*\]\]$/, "").trim();
+                        display = meta !== "" ? ("Image / Binary (" + meta + ")") : "Image / Binary";
+                    } else {
+                        display = trimmedPreview.replace(/\s+/g, " ");
+                        if (display.length > 120) {
+                            display = display.substring(0, 119) + "…";
+                        }
+                    }
+                    items.push({
+                        id: idStr,
+                        preview: display,
+                        isBinary: isBinary
+                    });
+                }
+
+                backendEngine.clipboardHistoryLoaded(items, items.length > 0 ? "ok" : "empty");
+            }
+        }
+    }
+
+    Process {
+        id: clipboardCopyProc
+    }
+
+    function fetchClipboardHistory() {
+        if (!GlobalState.enableClipboardMode)
+            return;
+        if (!clipboardListProc.running) {
+            clipboardListProc.running = true;
+        }
+    }
+
+    function copyClipboardEntry(entryId) {
+        if (!GlobalState.enableClipboardMode)
+            return;
+        let idStr = String(entryId || "").trim();
+        if (!/^\d+$/.test(idStr))
+            return;
+        // SECURITY: pass only the validated numeric ID as positional $1, never clipboard text
+        clipboardCopyProc.command = ["bash", "-c", "cliphist decode \"$1\" | wl-copy >/dev/null 2>&1", "--", idStr];
+        clipboardCopyProc.running = true;
+    }
+
+    // [OPTIONAL: Clipboard Provisioning] Managed opt-in cliphist watchers
+    property bool clipWatcherRecheckDone: false
+
+    Process {
+        id: clipWatchTextProc
+        command: ["wl-paste", "--type", "text", "--watch", "cliphist", "store"]
+    }
+
+    Process {
+        id: clipWatchImageProc
+        command: ["wl-paste", "--type", "image", "--watch", "cliphist", "store"]
+    }
+
+    Timer {
+        id: clipWatcherRecheckTimer
+        interval: 1500
+        repeat: false
+        onTriggered: {
+            backendEngine.clipWatcherRecheckDone = true;
+            backendEngine.syncClipboardWatchers();
+        }
+    }
+
+    Process {
+        id: clipWatcherCheckProc
+        command: ["bash", "-c", "if ! command -v cliphist >/dev/null 2>&1 || ! command -v wl-paste >/dev/null 2>&1; then echo 'MISSING'; exit 0; fi; procs=$(pgrep -ax wl-paste 2>/dev/null | grep cliphist); if [ -z \"$procs\" ]; then echo 'OK 0 0'; exit 0; fi; if printf '%s\\n' \"$procs\" | grep -qEv -- '(--type|[[:space:]]-t)([[:space:]]+|=)'; then echo 'OK 1 1'; exit 0; fi; t=$(printf '%s\\n' \"$procs\" | grep -Eq -- '(--type|[[:space:]]-t)([[:space:]]+|=)text(/|[[:space:]]|$)' && echo 1 || echo 0); i=$(printf '%s\\n' \"$procs\" | grep -Eq -- '(--type|[[:space:]]-t)([[:space:]]+|=)image(/|[[:space:]]|$)' && echo 1 || echo 0); echo \"OK $t $i\""]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                if (!GlobalState.enableClipboardMode || !GlobalState.enableClipboardProvisioning || !Config.system || !Config.system.clipboardRecording)
+                    return;
+                let parts = text.trim().split(" ");
+                if (parts.length !== 3 || parts[0] !== "OK") {
+                    GlobalState.clipboardWatcherActive = false;
+                    return;
+                }
+                let textRunning = (parts[1] === "1");
+                let imageRunning = (parts[2] === "1");
+                let sawExternal = false;
+
+                if (!textRunning && !clipWatchTextProc.running) {
+                    clipWatchTextProc.running = true;
+                    textRunning = true;
+                } else if (textRunning && !clipWatchTextProc.running) {
+                    sawExternal = true;
+                }
+
+                if (!imageRunning && !clipWatchImageProc.running) {
+                    clipWatchImageProc.running = true;
+                    imageRunning = true;
+                } else if (imageRunning && !clipWatchImageProc.running) {
+                    sawExternal = true;
+                }
+
+                GlobalState.clipboardWatcherActive = (textRunning || imageRunning);
+
+                // Guard against live-reload teardown race where old watchers are still exiting
+                if (sawExternal && !backendEngine.clipWatcherRecheckDone) {
+                    clipWatcherRecheckTimer.restart();
+                }
+
+                if (GlobalState.isClipboardMode) {
+                    backendEngine.fetchClipboardHistory();
+                }
+            }
+        }
+    }
+
+    function syncClipboardWatchers() {
+        if (!GlobalState.enableClipboardMode || !GlobalState.enableClipboardProvisioning || !Config.ready || !Config.system)
+            return;
+        if (Config.system.clipboardRecording) {
+            if (!clipWatcherCheckProc.running) {
+                clipWatcherCheckProc.running = true;
+            }
+        } else {
+            clipWatcherRecheckTimer.stop();
+            clipWatchTextProc.running = false;
+            clipWatchImageProc.running = false;
+            GlobalState.clipboardWatcherActive = false;
+        }
+    }
+
+    function enableClipboardRecording() {
+        if (!GlobalState.enableClipboardMode || !GlobalState.enableClipboardProvisioning || !Config.system)
+            return;
+        clipWatcherRecheckDone = false;
+        Config.system.clipboardRecording = true;
+        Config.save();
+        syncClipboardWatchers();
+    }
+
+    Connections {
+        target: Config
+        function onReadyChanged() {
+            if (Config.ready) {
+                backendEngine.syncClipboardWatchers();
+            }
+        }
+    }
+
+    Connections {
+        target: Config.system
+        function onClipboardRecordingChanged() {
+            backendEngine.clipWatcherRecheckDone = false;
+            backendEngine.syncClipboardWatchers();
+        }
+    }
+
+    Process {
         id: appLauncherProcess
     }
 
@@ -749,6 +935,9 @@ Item {
         fetchBrightnessProcess.running = true;
         loadSavedThemeProcess.running = true;
         loadKeybinds();
+        if (Config.ready) {
+            syncClipboardWatchers();
+        }
     }
 
     // Abstracted setter functions for the UI Sliders to call
@@ -815,12 +1004,14 @@ Item {
     }
 
     function syncKeybindsToHyprland() {
-        keybindsProc.command = ["bash", "-c", "$HOME/.config/quickshell/scripts/manage_keybinds.sh --apply"];
+        let clipFlag = (GlobalState.enableClipboardMode && GlobalState.enableClipboardProvisioning) ? "" : " --no-clipboard";
+        keybindsProc.command = ["bash", "-c", "$HOME/.config/quickshell/scripts/manage_keybinds.sh --apply" + clipFlag];
         keybindsProc.running = true;
     }
 
     function loadKeybinds() {
-        keybindsProc.command = ["bash", "-c", "$HOME/.config/quickshell/scripts/manage_keybinds.sh --check"];
+        let clipFlag = (GlobalState.enableClipboardMode && GlobalState.enableClipboardProvisioning) ? "" : " --no-clipboard";
+        keybindsProc.command = ["bash", "-c", "$HOME/.config/quickshell/scripts/manage_keybinds.sh --check" + clipFlag];
         keybindsProc.running = true;
     }
 
@@ -858,6 +1049,11 @@ Item {
         Config.keybinds.utility.mods = "";
         Config.keybinds.utility.key = "F8";
         Config.keybinds.utility.display = "F8";
+        if (Config.keybinds.clipboard) {
+            Config.keybinds.clipboard.mods = "SUPER";
+            Config.keybinds.clipboard.key = "V";
+            Config.keybinds.clipboard.display = "WIN + V";
+        }
 
         Config.save();
         applyKeybindsTimer.restart();

@@ -143,6 +143,7 @@ Item {
             property JsonObject system: JsonObject {
                 property string defaultWallpaper: "~/.config/quickshell/assets/wallpapers/1.png"
                 property string terminalEmulator: "kitty"
+                property bool clipboardRecording: false
             }
 
             property JsonObject sync: JsonObject {
@@ -173,6 +174,11 @@ Item {
                     property string mods: ""
                     property string key: "F8"
                     property string display: "F8"
+                }
+                property JsonObject clipboard: JsonObject {
+                    property string mods: "SUPER"
+                    property string key: "V"
+                    property string display: "WIN + V"
                 }
             }
         }

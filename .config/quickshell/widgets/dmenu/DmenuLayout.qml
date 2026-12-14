@@ -17,12 +17,49 @@ RowLayout {
     property bool keyboardNavActive: false
     property real lastMouseX: -1
     property real lastMouseY: -1
+    property var clipboardEntries: []
+    property string clipboardStatus: "loading"
+
+    function enterClipboardView() {
+        root.keyboardNavActive = false;
+        root.lastMouseX = -1;
+        root.lastMouseY = -1;
+        root.isCommandMode = false;
+        root.clipboardStatus = "loading";
+        searchInput.text = "";
+        root.updateSearch("");
+        searchInput.forceActiveFocus();
+        Backend.fetchClipboardHistory();
+    }
+
+    Connections {
+        target: GlobalState
+        function onIsClipboardModeChanged() {
+            if (!root.visible)
+                return;
+            if (GlobalState.enableClipboardMode && GlobalState.isClipboardMode) {
+                root.enterClipboardView();
+            } else if (!GlobalState.isWallpaperMode && !GlobalState.isKeybindsMode && !GlobalState.isSyncMode) {
+                root.isCommandMode = false;
+                searchInput.text = "";
+                root.updateSearch("");
+                searchInput.forceActiveFocus();
+            }
+        }
+    }
 
     // Populates live file suggestions when the user is typing "> install wallpaper ..."
     Connections {
         target: Backend
         function onAppsReloaded() {
-            if (!root.isCommandMode) {
+            if (!root.isCommandMode && !GlobalState.isClipboardMode) {
+                root.updateSearch(searchInput.text);
+            }
+        }
+        function onClipboardHistoryLoaded(entries, status) {
+            root.clipboardEntries = entries || [];
+            root.clipboardStatus = status || "empty";
+            if (GlobalState.enableClipboardMode && GlobalState.isClipboardMode) {
                 root.updateSearch(searchInput.text);
             }
         }
@@ -145,6 +182,84 @@ RowLayout {
         GlobalState.filteredAppsModel.clear();
 
         let trimmed = rawText.trim();
+        if (GlobalState.enableClipboardMode && GlobalState.isClipboardMode) {
+            if (root.clipboardStatus === "loading") {
+                GlobalState.filteredAppsModel.append({
+                    name: "Loading clipboard history...",
+                    description: "Reading entries from cliphist",
+                    icon: "\uf0ea",
+                    execCmd: "__CLIP_NOOP__",
+                    searchTags: "",
+                    isCommand: true,
+                    score: 1000000
+                });
+                resultsList.currentIndex = 0;
+                return;
+            }
+            if (root.clipboardStatus === "missing") {
+                GlobalState.filteredAppsModel.append({
+                    name: "cliphist not found",
+                    description: "Install cliphist and start wl-paste --watch cliphist store",
+                    icon: "\uf071",
+                    execCmd: "__CLIP_NOOP__",
+                    searchTags: "",
+                    isCommand: true,
+                    score: 1000000
+                });
+                resultsList.currentIndex = 0;
+                return;
+            }
+
+            let showOptInRow = GlobalState.enableClipboardProvisioning && !GlobalState.clipboardWatcherActive;
+            if (showOptInRow) {
+                GlobalState.filteredAppsModel.append({
+                    name: "Enable clipboard recording",
+                    description: "No cliphist watcher running (stores copies in plain text) — Press Enter to enable",
+                    icon: "\uf0ea",
+                    execCmd: "__CLIP_ENABLE_RECORDING__",
+                    searchTags: "",
+                    isCommand: true,
+                    score: 1000001
+                });
+            }
+
+            if (root.clipboardEntries.length === 0) {
+                if (!showOptInRow) {
+                    GlobalState.filteredAppsModel.append({
+                        name: "Clipboard history is empty",
+                        description: "Copy something — ensure wl-paste --watch cliphist store is running",
+                        icon: "\uf0ea",
+                        execCmd: "__CLIP_NOOP__",
+                        searchTags: "",
+                        isCommand: true,
+                        score: 1000000
+                    });
+                }
+                resultsList.currentIndex = 0;
+                return;
+            }
+
+            let clipQuery = trimmed.toLowerCase();
+            for (let i = 0; i < root.clipboardEntries.length; i++) {
+                let entry = root.clipboardEntries[i];
+                if (clipQuery === "" || entry.preview.toLowerCase().includes(clipQuery)) {
+                    GlobalState.filteredAppsModel.append({
+                        name: entry.preview,
+                        description: "",
+                        icon: entry.isBinary ? "\uf03e" : "\uf0ea",
+                        execCmd: "__CLIP_COPY__:" + entry.id,
+                        searchTags: "",
+                        isCommand: false,
+                        score: 999999 - i
+                    });
+                }
+            }
+            resultsList.currentIndex = GlobalState.filteredAppsModel.count > 0 ? 0 : -1;
+            if (resultsList.currentIndex === 0) {
+                resultsList.positionViewAtBeginning();
+            }
+            return;
+        }
 
         // --- 1. COMMAND MODE (Triggered by '>') ---
         if (root.isCommandMode) {
@@ -219,6 +334,13 @@ RowLayout {
 
             let systemCommands = [
                 {
+                    name: "Clipboard",
+                    description: "Search and copy from clipboard history",
+                    icon: "\uf0ea",
+                    execCmd: "__CLIPBOARD_MODE__",
+                    matchKey: "clipboard clip history copy paste"
+                },
+                {
                     name: "Wallpaper",
                     description: "Open wallpaper & theme switcher",
                     icon: "\uf03e",
@@ -285,6 +407,8 @@ RowLayout {
 
             for (let i = 0; i < systemCommands.length; i++) {
                 let c = systemCommands[i];
+                if (c.execCmd === "__CLIPBOARD_MODE__" && !GlobalState.enableClipboardMode)
+                    continue;
                 if (cmdLower === "" || c.matchKey.includes(cmdLower) || c.name.toLowerCase().includes(cmdLower) || c.description.toLowerCase().includes(cmdLower)) {
                     GlobalState.filteredAppsModel.append({
                         name: c.name,
@@ -343,6 +467,28 @@ RowLayout {
     }
 
     function executeEntry(name, execCmd) {
+        if (execCmd === "__CLIP_NOOP__") {
+            return;
+        }
+        if (execCmd === "__CLIP_ENABLE_RECORDING__") {
+            root.clipboardStatus = "loading";
+            root.updateSearch("");
+            Backend.enableClipboardRecording();
+            return;
+        }
+        if (execCmd === "__CLIPBOARD_MODE__") {
+            if (GlobalState.enableClipboardMode) {
+                root.isCommandMode = false;
+                GlobalState.isClipboardMode = true;
+            }
+            return;
+        }
+        if (execCmd.startsWith("__CLIP_COPY__:")) {
+            let clipId = execCmd.substring("__CLIP_COPY__:".length);
+            Backend.copyClipboardEntry(clipId);
+            root.requestClose();
+            return;
+        }
         if (execCmd === "__WALLPAPER_MODE__") {
             GlobalState.isWallpaperMode = true;
             return;
@@ -427,6 +573,11 @@ RowLayout {
 
     onVisibleChanged: {
         if (visible && !GlobalState.isWallpaperMode && !GlobalState.isKeybindsMode && !GlobalState.isSyncMode) {
+            if (GlobalState.enableClipboardMode && GlobalState.isClipboardMode) {
+                root.enterClipboardView();
+                loadGifsProc.running = true;
+                return;
+            }
             root.keyboardNavActive = false;
             root.lastMouseX = -1;
             root.lastMouseY = -1;
@@ -439,6 +590,11 @@ RowLayout {
         }
     }
 
+    Component.onCompleted: {
+        if (visible && GlobalState.enableClipboardMode && GlobalState.isClipboardMode) {
+            root.enterClipboardView();
+        }
+    }
     // LEFT COLUMN: Interactive Sliding GIF Showcase
     Rectangle {
         id: gifFrame
@@ -824,8 +980,8 @@ RowLayout {
             Layout.preferredHeight: 50
             radius: Theme.radiusBlock
             color: Theme.bgDark
-            border.color: root.isCommandMode ? Theme.accent : (searchInput.activeFocus ? Theme.border : "transparent")
-            border.width: root.isCommandMode ? 2 : 1
+            border.color: (root.isCommandMode || GlobalState.isClipboardMode) ? Theme.accent : (searchInput.activeFocus ? Theme.border : "transparent")
+            border.width: (root.isCommandMode || GlobalState.isClipboardMode) ? 2 : 1
 
             RowLayout {
                 anchors.fill: parent
@@ -833,7 +989,7 @@ RowLayout {
                 spacing: 10
 
                 Text {
-                    text: root.isCommandMode ? "\uf054" : "\uf002"
+                    text: GlobalState.isClipboardMode ? "\uf0ea" : (root.isCommandMode ? "\uf054" : "\uf002")
                     color: Theme.accent
                     font.family: Theme.iconFontName
                     font.pixelSize: 18
@@ -850,7 +1006,7 @@ RowLayout {
                     clip: true
 
                     Text {
-                        text: root.isCommandMode ? "Type a command (Backspace to exit)..." : "Search apps or type '>' for commands..."
+                        text: GlobalState.isClipboardMode ? "Filter clipboard (Backspace to exit)..." : (root.isCommandMode ? "Type a command (Backspace to exit)..." : "Search apps or type '>' for commands...")
                         color: Theme.textMuted
                         font.family: Theme.fontName
                         font.pixelSize: 13
@@ -860,7 +1016,7 @@ RowLayout {
 
                     onTextChanged: {
                         // Consume leading '>' and activate Command Mode cleanly
-                        if (text.startsWith(">")) {
+                        if (!GlobalState.isClipboardMode && text.startsWith(">")) {
                             root.isCommandMode = true;
                             text = text.replace(/^>+\s*/, "");
                             return;
@@ -869,11 +1025,16 @@ RowLayout {
                     }
 
                     Keys.onPressed: event => {
-                        // Press Backspace in an empty command bar to exit Command Mode back to App Search
-                        if (event.key === Qt.Key_Backspace && root.isCommandMode && searchInput.text === "") {
-                            root.isCommandMode = false;
-                            root.updateSearch("");
-                            event.accepted = true;
+                        // Press Backspace in an empty bar to exit Clipboard or Command Mode back to App Search
+                        if (event.key === Qt.Key_Backspace && searchInput.text === "") {
+                            if (GlobalState.isClipboardMode) {
+                                GlobalState.isClipboardMode = false;
+                                event.accepted = true;
+                            } else if (root.isCommandMode) {
+                                root.isCommandMode = false;
+                                root.updateSearch("");
+                                event.accepted = true;
+                            }
                         }
                     }
 
@@ -959,7 +1120,10 @@ RowLayout {
                             let cmdBody = searchInput.text.trim();
                             let cmdLower = cmdBody.toLowerCase();
 
-                            if (cmdLower === "wallpaper" || cmdLower === "wallpapers") {
+                            if (GlobalState.enableClipboardMode && (cmdLower === "clip" || cmdLower === "clipboard")) {
+                                root.isCommandMode = false;
+                                GlobalState.isClipboardMode = true;
+                            } else if (cmdLower === "wallpaper" || cmdLower === "wallpapers") {
                                 GlobalState.isWallpaperMode = true;
                             } else if (cmdLower === "keybinds" || cmdLower === "keybind") {
                                 GlobalState.isKeybindsMode = true;

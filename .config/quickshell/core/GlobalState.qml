@@ -53,6 +53,11 @@ Item {
     property bool isWallpaperMode: false
     property bool isKeybindsMode: false
     property bool isSyncMode: false
+    readonly property bool enableClipboardMode: true
+    // [OPTIONAL: Clipboard Provisioning (Keybind + Opt-in Watchers)] Set to false to revert Phase 5B
+    readonly property bool enableClipboardProvisioning: true
+    property bool isClipboardMode: false
+    property bool clipboardWatcherActive: false
     property bool keybindsSourceConfigured: true
     property string keybindsSourceHint: "Add to hyprland.lua: dofile(os.getenv(\"HOME\") .. \"/.local/state/xeliushells/hypr/quickshell_binds.lua\")"
     property bool isRecordingKeybind: false

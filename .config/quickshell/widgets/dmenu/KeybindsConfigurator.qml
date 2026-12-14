@@ -16,7 +16,7 @@ Item {
         Backend.setKeybindRecording(recordingTarget !== "");
     }
 
-    readonly property var actionsList: [
+    readonly property var baseActions: [
         {
             id: "launcher",
             name: "App Launcher",
@@ -46,6 +46,20 @@ Item {
             defaultDisp: "F8"
         }
     ]
+
+    readonly property var actionsList: {
+        let list = baseActions.slice();
+        if (GlobalState.enableClipboardMode && GlobalState.enableClipboardProvisioning) {
+            list.push({
+                id: "clipboard",
+                name: "Clipboard History",
+                desc: "Toggle searchable clipboard history inside the launcher",
+                icon: "\uf0ea",
+                defaultDisp: "WIN + V"
+            });
+        }
+        return list;
+    }
 
     onVisibleChanged: {
         if (visible) {
@@ -344,11 +358,11 @@ Item {
             }
         }
 
-        // --- 4 KEYBIND CARDS ---
+        // --- KEYBIND CARDS ---
         ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 10
+            spacing: 8
 
             Repeater {
                 model: root.actionsList

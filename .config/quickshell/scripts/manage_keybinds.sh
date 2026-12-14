@@ -13,104 +13,131 @@ HYPR_BINDS_LUA="$HYPR_STATE_DIR/quickshell_binds.lua"
 HYPR_USER_DIR="$XDG_CONFIG/hypr"
 HYPR_HELPER="$HOME/.config/quickshell/scripts/hypr.sh"
 
+INCLUDE_CLIPBOARD="true"
+if [ "$1" = "--no-clipboard" ] || [ "$2" = "--no-clipboard" ]; then
+  INCLUDE_CLIPBOARD="false"
+fi
+
 mkdir -p "$HYPR_STATE_DIR"
 
-get_bind_field() {
-  local target="$1"
-  local field="$2"
-  local fallback="$3"
-  if [ -f "$USER_CONFIG" ] && command -v jq >/dev/null 2>&1; then
-    local has_key
-    has_key=$(jq -r "(.keybinds.${target} != null) and (.keybinds.${target} != false)" "$USER_CONFIG" 2>/dev/null)
-    if [ "$has_key" = "true" ]; then
-      local val
-      val=$(jq -r "if .keybinds.${target}.${field} != null then .keybinds.${target}.${field} else \"__MISSING__\" end" "$USER_CONFIG" 2>/dev/null)
-      if [ "$val" != "__MISSING__" ]; then
-        echo "$val"
-        return
-      fi
-    fi
-  fi
-  echo "$fallback"
-}
-
 generate_hypr_binds() {
-  local l_mods l_key m_mods m_key c_mods c_key u_mods u_key
-  l_mods=$(get_bind_field "launcher" "mods" "SUPER")
-  l_key=$(get_bind_field "launcher" "key" "SUPER_L")
-  m_mods=$(get_bind_field "media" "mods" "")
-  m_key=$(get_bind_field "media" "key" "F6")
-  c_mods=$(get_bind_field "clock" "mods" "")
-  c_key=$(get_bind_field "clock" "key" "F7")
-  u_mods=$(get_bind_field "utility" "mods" "")
-  u_key=$(get_bind_field "utility" "key" "F8")
+  local tmp_conf tmp_lua changed
+  tmp_conf=$(mktemp)
+  tmp_lua=$(mktemp)
+  changed="false"
 
-  # 1. Generate legacy .conf binds (using bindrd / bindnd with descriptions)
-  cat <<EOF >"$HYPR_BINDS_CONF"
-# ==============================================================================
-# XELIUSHELLS MANAGED KEYBINDS (Auto-generated in ~/.local/state/xeliushells/hypr)
-# Add to hyprland.conf:
-#   source = ~/.local/state/xeliushells/hypr/quickshell_binds.conf
-# ==============================================================================
-bindrd = $l_mods, $l_key, XeLiuShells:launcher, exec, qs ipc call dock toggleMenu
-bindnd = $m_mods, $m_key, XeLiuShells:media, exec, qs ipc call media toggle
-bindnd = $c_mods, $c_key, XeLiuShells:clock, exec, qs ipc call clock toggle
-bindnd = $u_mods, $u_key, XeLiuShells:utility, exec, qs ipc call utility toggle
-EOF
-
-  # 2. Generate modern 0.57+ Lua binds
-  python3 - "$l_mods" "$l_key" "$m_mods" "$m_key" "$c_mods" "$c_key" "$u_mods" "$u_key" "$HYPR_BINDS_LUA" <<'PYEOF'
+  python3 - "$USER_CONFIG" "$INCLUDE_CLIPBOARD" "$tmp_conf" "$tmp_lua" <<'PYEOF'
+import json
+import os
 import sys
 
-l_mods, l_key = sys.argv[1].strip(), sys.argv[2].strip()
-m_mods, m_key = sys.argv[3].strip(), sys.argv[4].strip()
-c_mods, c_key = sys.argv[5].strip(), sys.argv[6].strip()
-u_mods, u_key = sys.argv[7].strip(), sys.argv[8].strip()
-out_path = sys.argv[9]
+config_path  = sys.argv[1]
+include_clip = (sys.argv[2] == "true")
+conf_out     = sys.argv[3]
+lua_out      = sys.argv[4]
 
-def format_lua_bind(mods, key, action, tag, is_release=False):
+# Missing file (fresh install) -> defaults. Unreadable or partial file -> abort,
+# leaving the existing generated binds untouched.
+cfg = {}
+if os.path.exists(config_path):
+    try:
+        with open(config_path, "r", encoding="utf-8") as f:
+            cfg = json.load(f).get("keybinds", {}) or {}
+    except Exception:
+        sys.exit(1)
+
+# Data-driven action table (ready for a future shared registry)
+actions = [
+    {"id": "launcher", "mods": "SUPER", "key": "SUPER_L", "ipc": "dock toggleMenu", "mode": "release"},
+    {"id": "media",    "mods": "",      "key": "F6",      "ipc": "media toggle",    "mode": "non_consuming"},
+    {"id": "clock",    "mods": "",      "key": "F7",      "ipc": "clock toggle",    "mode": "non_consuming"},
+    {"id": "utility",  "mods": "",      "key": "F8",      "ipc": "utility toggle",  "mode": "non_consuming"},
+]
+if include_clip:
+    actions.append({"id": "clipboard", "mods": "SUPER", "key": "V", "ipc": "dock toggleClipboard", "mode": "consuming"})
+
+def resolve_bind(spec):
+    entry = cfg.get(spec["id"])
+    if isinstance(entry, dict):
+        mods = spec["mods"] if entry.get("mods") is None else str(entry.get("mods"))
+        key = spec["key"] if entry.get("key") is None else str(entry.get("key"))
+    else:
+        mods, key = spec["mods"], spec["key"]
+    return mods.strip(), key.strip()
+
+def format_conf_bind(mods, key, spec):
+    flag = {"release": "bindrd", "non_consuming": "bindnd", "consuming": "bindd"}[spec["mode"]]
+    return f'{flag} = {mods}, {key}, XeLiuShells:{spec["id"]}, exec, qs ipc call {spec["ipc"]}'
+
+def format_lua_bind(mods, key, spec):
     k = key
     if k.upper() in ("SUPER_L", "SUPER_R"):
         k = "Super_L" if k.lower() == "super_l" else "Super_R"
         combo = k
     else:
         parts = [p.strip() for p in mods.replace("+", " ").split() if p.strip()]
-        if parts:
-            combo = " + ".join(parts) + " + " + k
-        else:
-            combo = k
+        combo = (" + ".join(parts) + " + " + k) if parts else k
 
     opts = []
-    if is_release:
+    if spec["mode"] == "release":
         opts.append("release = true")
-    else:
+    elif spec["mode"] == "non_consuming":
         opts.append("non_consuming = true")
-    opts.append(f'description = "XeLiuShells:{tag}"')
-    opts_str = ", ".join(opts)
+    opts.append(f'description = "XeLiuShells:{spec["id"]}"')
+    return f'hl.bind("{combo}", hl.dsp.exec_cmd("qs ipc call {spec["ipc"]}"), {{ {", ".join(opts)} }})'
 
-    return f'hl.bind("{combo}", hl.dsp.exec_cmd("qs ipc call {action}"), {{ {opts_str} }})'
+conf_lines = []
+lua_lines = []
+for spec in actions:
+    mods, key = resolve_bind(spec)
+    conf_lines.append(format_conf_bind(mods, key, spec))
+    lua_lines.append(format_lua_bind(mods, key, spec))
 
-l_line = format_lua_bind(l_mods, l_key, "dock toggleMenu", "launcher", is_release=True)
-m_line = format_lua_bind(m_mods, m_key, "media toggle", "media")
-c_line = format_lua_bind(c_mods, c_key, "clock toggle", "clock")
-u_line = format_lua_bind(u_mods, u_key, "utility toggle", "utility")
+conf_content = """# ==============================================================================
+# XELIUSHELLS MANAGED KEYBINDS (Auto-generated in ~/.local/state/xeliushells/hypr)
+# Add to hyprland.conf:
+#   source = ~/.local/state/xeliushells/hypr/quickshell_binds.conf
+# ==============================================================================
+""" + "\n".join(conf_lines) + "\n"
 
-lua_content = f"""-- ==============================================================================
+lua_content = """-- ==============================================================================
 -- XELIUSHELLS MANAGED KEYBINDS (Auto-generated in ~/.local/state/xeliushells/hypr)
 -- Add to ~/.config/hypr/hyprland.lua:
 --   dofile(os.getenv("HOME") .. "/.local/state/xeliushells/hypr/quickshell_binds.lua")
 -- ==============================================================================
-{l_line}
-{m_line}
-{c_line}
-{u_line}
-"""
+""" + "\n".join(lua_lines) + "\n"
 
-with open(out_path, "w", encoding="utf-8") as f:
+with open(conf_out, "w", encoding="utf-8") as f:
+    f.write(conf_content)
+with open(lua_out, "w", encoding="utf-8") as f:
     f.write(lua_content)
 PYEOF
 
-  "$HYPR_HELPER" reload >/dev/null 2>&1
+  # Never replace real files with empty or failed output
+  if [ $? -ne 0 ] || [ ! -s "$tmp_conf" ] || [ ! -s "$tmp_lua" ]; then
+    rm -f "$tmp_conf" "$tmp_lua"
+    return 1
+  fi
+
+  if [ ! -f "$HYPR_BINDS_CONF" ] || ! cmp -s "$tmp_conf" "$HYPR_BINDS_CONF"; then
+    chmod 644 "$tmp_conf"
+    mv -f "$tmp_conf" "$HYPR_BINDS_CONF"
+    changed="true"
+  else
+    rm -f "$tmp_conf"
+  fi
+
+  if [ ! -f "$HYPR_BINDS_LUA" ] || ! cmp -s "$tmp_lua" "$HYPR_BINDS_LUA"; then
+    chmod 644 "$tmp_lua"
+    mv -f "$tmp_lua" "$HYPR_BINDS_LUA"
+    changed="true"
+  else
+    rm -f "$tmp_lua"
+  fi
+
+  if [ "$changed" = "true" ]; then
+    "$HYPR_HELPER" reload >/dev/null 2>&1
+  fi
 }
 
 check_status() {
@@ -137,7 +164,7 @@ check_status() {
     fi
   fi
 
-  python3 - "$USER_CONFIG" "$source_ok" "$source_hint" "$HYPR_HELPER" <<'PYEOF'
+  python3 - "$USER_CONFIG" "$source_ok" "$source_hint" "$HYPR_HELPER" "$INCLUDE_CLIPBOARD" <<'PYEOF'
 import json
 import subprocess
 import sys
@@ -146,6 +173,7 @@ config_path = sys.argv[1]
 source_ok   = (sys.argv[2] == "true")
 source_hint = sys.argv[3]
 hypr_helper = sys.argv[4]
+include_clip = (sys.argv[5] == "true")
 
 MOD_BITS = {
     "SHIFT": 1, "CAPS": 2, "CTRL": 4, "CONTROL": 4,
@@ -171,6 +199,8 @@ defaults = {
     "clock":    {"mods": "",      "key": "F7",      "display": "F7"},
     "utility":  {"mods": "",      "key": "F8",      "display": "F8"},
 }
+if include_clip:
+    defaults["clipboard"] = {"mods": "SUPER", "key": "V", "display": "WIN + V"}
 
 conflicts = []
 try:
@@ -214,14 +244,5 @@ print(json.dumps({
 PYEOF
 }
 
-if [ "$1" = "--check" ]; then
-  if [ ! -f "$HYPR_BINDS_CONF" ]; then
-    generate_hypr_binds
-  elif [ ! -f "$HYPR_BINDS_LUA" ]; then
-    generate_hypr_binds
-  fi
-  check_status
-else
-  generate_hypr_binds
-  check_status
-fi
+generate_hypr_binds
+check_status

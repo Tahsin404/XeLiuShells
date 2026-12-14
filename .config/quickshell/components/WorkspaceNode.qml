@@ -9,12 +9,15 @@ Item {
 
     property int workspaceId: 1
     property bool isActive: false
+    property bool isOccupied: false
     property bool isHovered: mouseArea.containsMouse
 
     property int screenWidth: 1920
     property int screenHeight: 1080
     property bool isMenuOpen: false
     property Item overlayParent
+    // [OPTIONAL: Lazy Launcher Loading] Set to false to revert to eager stage creation on every node
+    property bool enableLazyLauncher: true
 
     signal morphRequested
     signal nodeClicked(int wsId)
@@ -25,22 +28,7 @@ Item {
             GlobalState.isWallpaperMode = false;
             GlobalState.isKeybindsMode = false;
             GlobalState.isSyncMode = false;
-        }
-    }
-
-    ListModel {
-        id: localAllApps
-    }
-    ListModel {
-        id: localFilteredApps
-    }
-    ListModel {
-        id: localWallpapers
-    }
-
-    Component.onCompleted: {
-        if (workspaceId === 1) {
-            Backend.initDmenu(localAllApps, localFilteredApps, localWallpapers);
+            GlobalState.isClipboardMode = false;
         }
     }
 
@@ -203,16 +191,33 @@ Item {
                 duration: 250
             }
         }
+        // [OPTIONAL: Occupancy Dot]
+        Rectangle {
+            id: occupancyDot
+            width: 6
+            height: 6
+            radius: 3
+            anchors.centerIn: parent
+            color: Theme.bgDark
+            visible: nodeRoot.isOccupied && !nodeRoot.isActive && !nodeRoot.isMenuOpen
+        }
 
         // --- STAGE 1: THE MODULAR TWO-PANE APP LAUNCHER ---
         Item {
+            id: stageDmenu
             anchors.fill: parent
             opacity: (nodeRoot.isMenuOpen && !GlobalState.isWallpaperMode && !GlobalState.isKeybindsMode && !GlobalState.isSyncMode) ? 1 : 0
             visible: opacity > 0
             clip: true
 
-            DmenuLayout {
-                onRequestClose: nodeRoot.requestClose()
+            Loader {
+                anchors.fill: parent
+                active: !nodeRoot.enableLazyLauncher || nodeRoot.isMenuOpen || stageDmenu.visible
+                sourceComponent: Component {
+                    DmenuLayout {
+                        onRequestClose: nodeRoot.requestClose()
+                    }
+                }
             }
 
             Behavior on opacity {
@@ -229,15 +234,22 @@ Item {
 
         // --- STAGE 2: THE 3D POP-OUT WALLPAPER CAROUSEL ---
         Item {
+            id: stageWallpaper
             anchors.fill: parent
             opacity: (nodeRoot.isMenuOpen && GlobalState.isWallpaperMode) ? 1 : 0
             visible: opacity > 0
             clip: false
 
-            WallpaperCarousel {
-                targetWidth: pill.wallpaperBarWidth
-                targetHeight: pill.wallpaperBarHeight
-                onRequestClose: nodeRoot.requestClose()
+            Loader {
+                anchors.fill: parent
+                active: !nodeRoot.enableLazyLauncher || nodeRoot.isMenuOpen || stageWallpaper.visible
+                sourceComponent: Component {
+                    WallpaperCarousel {
+                        targetWidth: pill.wallpaperBarWidth
+                        targetHeight: pill.wallpaperBarHeight
+                        onRequestClose: nodeRoot.requestClose()
+                    }
+                }
             }
 
             Behavior on opacity {
@@ -253,13 +265,20 @@ Item {
         }
         // --- STAGE 3: INTERACTIVE KEYBINDS CONFIGURATOR ---
         Item {
+            id: stageKeybinds
             anchors.fill: parent
             opacity: (nodeRoot.isMenuOpen && GlobalState.isKeybindsMode) ? 1 : 0
             visible: opacity > 0
             clip: true
 
-            KeybindsConfigurator {
-                onRequestClose: nodeRoot.requestClose()
+            Loader {
+                anchors.fill: parent
+                active: !nodeRoot.enableLazyLauncher || nodeRoot.isMenuOpen || stageKeybinds.visible
+                sourceComponent: Component {
+                    KeybindsConfigurator {
+                        onRequestClose: nodeRoot.requestClose()
+                    }
+                }
             }
 
             Behavior on opacity {
@@ -275,13 +294,20 @@ Item {
         }
         // --- STAGE 4: INTERACTIVE THEME SYNC CONFIGURATOR ---
         Item {
+            id: stageSync
             anchors.fill: parent
             opacity: (nodeRoot.isMenuOpen && GlobalState.isSyncMode) ? 1 : 0
             visible: opacity > 0
             clip: true
 
-            ThemeSyncConfigurator {
-                onRequestClose: nodeRoot.requestClose()
+            Loader {
+                anchors.fill: parent
+                active: !nodeRoot.enableLazyLauncher || nodeRoot.isMenuOpen || stageSync.visible
+                sourceComponent: Component {
+                    ThemeSyncConfigurator {
+                        onRequestClose: nodeRoot.requestClose()
+                    }
+                }
             }
 
             Behavior on opacity {
