@@ -6,6 +6,8 @@ Item {
     id: theme
 
     property var cachedPalette: null
+    property bool isDark: true
+    property bool glassActive: false
 
     // --- BASE COLORS ---
     property color bgBase: "#413D38"
@@ -96,6 +98,23 @@ Item {
         }
     }
 
+    // --- LIQUID GLASS TOKENS (derived from animated bgBase / textMain / accent; fixed danger) ---
+    readonly property real glassAlphaActive: 0.72
+    readonly property real glassAlphaFallback: 0.92
+    readonly property real glassAlpha: glassActive ? glassAlphaActive : glassAlphaFallback
+
+    readonly property color surface: bgBase
+    readonly property color fg: textMain
+    readonly property color glass: Qt.rgba(surface.r, surface.g, surface.b, glassAlpha)
+    readonly property color rimTop: isDark ? Qt.rgba(fg.r, fg.g, fg.b, 0.24) : Qt.rgba(1.0, 1.0, 1.0, 0.72)
+    readonly property color rimBottom: Qt.rgba(fg.r, fg.g, fg.b, 0.10)
+    readonly property color raise: Qt.rgba(fg.r, fg.g, fg.b, 0.08)
+    readonly property color raise2: Qt.rgba(fg.r, fg.g, fg.b, 0.14)
+    readonly property color line: Qt.rgba(fg.r, fg.g, fg.b, 0.14)
+    readonly property color dim: Qt.rgba(fg.r, fg.g, fg.b, 0.66)
+    readonly property color ink: (0.299 * accent.r + 0.587 * accent.g + 0.114 * accent.b) > 0.55 ? "#1c1814" : "#f4efe6"
+    readonly property color danger: "#e39a86"
+
     function updateFromData(data, useDark) {
         if (!data)
             return;
@@ -104,6 +123,7 @@ Item {
     }
 
     function applyPolarity(useDark) {
+        isDark = !!useDark;
         if (!cachedPalette)
             return;
         let pal = useDark ? cachedPalette.dark : cachedPalette.light;
@@ -137,18 +157,68 @@ Item {
     // --- METRICS ---
     readonly property int radiusPill: 20
     readonly property int radiusBlock: 12
+    readonly property int radiusPanel: 26
+    readonly property int radiusPopover: 22
+    readonly property int radiusCard: 18
+    readonly property int radiusTile: 10
+    readonly property int gap: 8
 
-    // --- GLOBAL FONT & LOCKED NERD ICON FONT ---
+    // --- BUNDLED ROLE & UI FONTS ---
     FontLoader {
-        id: mainFont
-        source: "../assets/fonts/" + ((Config.ui && Config.ui.fontFile) ? Config.ui.fontFile : "BigBlueTermPlusNerdFont-Regular.ttf")
+        id: fallbackUiFont
+        source: "../assets/fonts/InterVariable.ttf"
     }
 
+    FontLoader {
+        id: mainFont
+        source: (Config.ui && Config.ui.fontFile && Config.ui.fontFile.trim() !== "") ? ("../assets/fonts/" + Config.ui.fontFile.trim()) : "../assets/fonts/InterVariable.ttf"
+    }
+
+    // Static weight siblings for IBM Plex Sans so font.weight 500/600 resolves offline
+    FontLoader {
+        id: plexMediumFont
+        source: "../assets/fonts/IBMPlexSans-Medium.ttf"
+    }
+    FontLoader {
+        id: plexSemiBoldFont
+        source: "../assets/fonts/IBMPlexSans-SemiBold.ttf"
+    }
+
+    // Fixed display role (Instrument Serif Regular + Italic)
+    FontLoader {
+        id: displayFontRegular
+        source: "../assets/fonts/InstrumentSerif-Regular.ttf"
+    }
+    FontLoader {
+        id: displayFontItalic
+        source: "../assets/fonts/InstrumentSerif-Italic.ttf"
+    }
+
+    // Fixed mono role (single static file; always render mono text with font.weight: Font.Normal)
+    readonly property string monoFontFile: "JetBrainsMono-Medium.ttf"
+    FontLoader {
+        id: monoFont
+        source: "../assets/fonts/" + theme.monoFontFile
+    }
+
+    // Symbols-only Nerd Font (adopted per island in later phases)
+    FontLoader {
+        id: symbolsIconFont
+        source: "../assets/fonts/SymbolsNerdFont-Regular.ttf"
+    }
+
+    // Legacy locked Nerd icon font (preserved untouched for existing widgets)
     FontLoader {
         id: nerdIconFont
         source: "../assets/fonts/BigBlueTermPlusNerdFont-Regular.ttf"
     }
 
-    readonly property string fontName: (Config.ui && Config.ui.systemFont && Config.ui.systemFont.trim() !== "") ? Config.ui.systemFont : mainFont.name
+    readonly property string resolvedBundledUiFont: (mainFont.status === FontLoader.Ready && mainFont.name !== "") ? mainFont.name : fallbackUiFont.name
+
+    readonly property string fontName: (Config.ui && Config.ui.useSystemFont && Config.ui.systemFont && Config.ui.systemFont.trim() !== "") ? Config.ui.systemFont.trim() : resolvedBundledUiFont
+    readonly property string fontUi: fontName
+    readonly property string fontDisplay: (displayFontRegular.status === FontLoader.Ready && displayFontRegular.name !== "") ? displayFontRegular.name : fontUi
+    readonly property string fontMono: (monoFont.status === FontLoader.Ready && monoFont.name !== "") ? monoFont.name : fontUi
     readonly property string iconFontName: nerdIconFont.name
+    readonly property string iconFont: (symbolsIconFont.status === FontLoader.Ready && symbolsIconFont.name !== "") ? symbolsIconFont.name : nerdIconFont.name
 }

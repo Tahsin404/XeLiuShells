@@ -173,7 +173,7 @@ Item {
     function updateClockStrings() {
         var d = new Date();
         var timeFmt = (Config.ui.clockFormat && Config.ui.clockFormat.trim() !== "") ? Config.ui.clockFormat : "h:mm AP";
-        var dateFmt = (Config.ui.dateFormat && Config.ui.dateFormat.trim() !== "") ? Config.ui.dateFormat : "dddd";
+        var dateFmt = (Config.ui.dateFormat && Config.ui.dateFormat.trim() !== "") ? Config.ui.dateFormat : "ddd, d MMM";
 
         GlobalState.timeString = Qt.formatTime(d, timeFmt);
         GlobalState.dayString = Qt.formatDate(d, dateFmt);
@@ -808,6 +808,7 @@ Item {
         if (target === "")
             return;
         Config.ui.fontFile = target;
+        Config.ui.useSystemFont = false;
         if (Config.ui.systemFont !== undefined)
             Config.ui.systemFont = "";
         Config.save();
@@ -839,6 +840,7 @@ Item {
             return;
         }
         Config.ui.systemFont = matched;
+        Config.ui.useSystemFont = true;
         Config.save();
         backendEngine.run("command -v notify-send >/dev/null 2>&1 && notify-send 'XeLiuShells Font' 'Applied system font: " + matched + "'");
     }
