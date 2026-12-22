@@ -13,6 +13,8 @@ LEGACY_CACHE_JSON="$HOME/.cache/quickshell_theme.json"
 HYPR_HELPER="$HOME/.config/quickshell/scripts/hypr.sh"
 
 CACHE_JSON="$THEME_JSON"
+THUMB_CACHE_DIR="$HOME/.cache/xeliushells/thumbs"
+PALETTE_LOCK_FILE="$HOME/.cache/xeliushells/palette_warm.lock"
 
 mkdir -p "$THEME_STATE_DIR"
 
@@ -421,95 +423,82 @@ PYEOF
   fi
 }
 
-# --- MODE 0: Explicit Reset of External State Files (--reset-sync) ---
-if [ "$MODE_ARG" = "--reset-sync" ]; then
-  echo "# XeLiuShells: Reset to clean stub" >"$THEME_STATE_DIR/kitty.conf"
-  echo "# XeLiuShells: Reset to clean stub" >"$THEME_STATE_DIR/hypr-colors.conf"
-  echo "-- XeLiuShells: Reset to clean stub" >"$THEME_STATE_DIR/hypr-colors.lua"
-  cat <<'EOF' >"$THEME_STATE_DIR/nvim-palette.lua"
--- XeLiuShells: Reset to clean stub
-return { enabled = false, apply_highlights = function() end }
-EOF
-  killall -USR1 kitty >/dev/null 2>&1 &
-  "$HYPR_HELPER" reload >/dev/null 2>&1 &
-  exit 0
-fi
-
-# --- MODE A: Polarity Toggle Only (--sync-only <true|false>) ---
-if [ "$MODE_ARG" = "--sync-only" ]; then
-  NEW_DARK="${2:-true}"
-  if [ -f "$CACHE_JSON" ]; then
-    TMP_JSON=$(mktemp)
-    jq --argjson d "$NEW_DARK" '.isDark = $d' "$CACHE_JSON" >"$TMP_JSON" && mv "$TMP_JSON" "$CACHE_JSON"
-    sync_external_themes "$CACHE_JSON"
-    cat "$CACHE_JSON"
-  fi
-  exit 0
-fi
-
-# --- MODE B: Full Wallpaper & Palette Generation ---
-WALL="$MODE_ARG"
-if [ -z "$WALL" ]; then
-  exit 1
-fi
-if [ ! -f "$WALL" ]; then
-  exit 1
-fi
-
-# 1. Fire the 60fps awww wallpaper transition immediately in the background
-awww img "$WALL" \
-  --transition-type grow \
-  --transition-pos 0.5,0.5 \
-  --transition-fps 60 \
-  --transition-duration 1.5 >/dev/null 2>&1 &
-
-FILENAME=$(basename "$WALL")
-
-# 2. If 1.png is selected, restore the original handcrafted Caelestia coffee palette
-if [ "$FILENAME" = "1.png" ]; then
-  cat <<EOF >"$CACHE_JSON"
-{
-  "wallpaper": "$WALL",
-  "isDark": true,
-  "wallIsDark": true,
-  "dark": {
-    "bgBase": "#413D38",
-    "bgDark": "#34302c",
-    "bgHover": "#4f4a44",
-    "bgButton": "#413D38",
-    "accent": "#C5BAA8",
-    "hardwareRam": "#a39a8c",
-    "hardwareGpu": "#797065",
-    "textMain": "#dfdad2",
-    "textMuted": "#9c9893",
-    "border": "#dfdad2",
-    "error": "#e06c75"
-  },
-  "light": {
-    "bgBase": "#d8cebe",
-    "bgDark": "#c7bba8",
-    "bgHover": "#b5a792",
-    "bgButton": "#cfc3b1",
-    "accent": "#6d5e4c",
-    "hardwareRam": "#7d6f5d",
-    "hardwareGpu": "#8f8271",
-    "textMain": "#2b2623",
-    "textMuted": "#635c55",
-    "border": "#6d5e4c",
-    "error": "#c94f58"
-  }
+expand_tilde() {
+  local p="$1"
+  case "$p" in
+  "~") printf '%s\n' "$HOME" ;;
+  "~/"*) printf '%s\n' "$HOME/${p#~/}" ;;
+  *) printf '%s\n' "$p" ;;
+  esac
 }
-EOF
-  sync_external_themes "$CACHE_JSON"
-  cat "$CACHE_JSON"
-  exit 0
-fi
 
-# 3. Analyze the wallpaper pixels and build HSL-calibrated Dark & Light palettes
-TMP_TXT=$(mktemp)
-magick "$WALL" -resize 64x64\! -depth 8 "txt:$TMP_TXT" 2>/dev/null
+# Shared atomic palette generator: writes spec keys (surface, fg, accent, isDark)
+# plus full Theme.updateFromData dark/light blocks to <out_path>.
+generate_palette_json() {
+  local wall="$1"
+  local out_path="$2"
+  local low_prio="${3:-0}"
 
-awk -v wall="$WALL" '
+  [ -f "$wall" ] || return 1
+
+  local out_dir fname tmp_out tmp_txt
+  out_dir=$(dirname "$out_path")
+  mkdir -p "$out_dir"
+  fname=$(basename "$wall")
+  tmp_out=$(mktemp "$out_dir/.palette.tmp.XXXXXX") || return 1
+
+  # Handcrafted Caelestia coffee palette for 1.png
+  if [ "$fname" = "1.png" ]; then
+    awk -v wall="$wall" '
+      function jsonEsc(str,    i, c, out) {
+        out = ""
+        for (i = 1; i <= length(str); i++) {
+          c = substr(str, i, 1)
+          if (c == "\\") out = out "\\\\"
+          else if (c == "\"") out = out "\\\""
+          else out = out c
+        }
+        return out
+      }
+      BEGIN {
+        printf "{\"wallpaper\":\"%s\",\"isDark\":true,\"wallIsDark\":true,\"surface\":\"#413D38\",\"fg\":\"#dfdad2\",\"accent\":\"#C5BAA8\",", jsonEsc(wall)
+        printf "\"dark\":{\"bgBase\":\"#413D38\",\"bgDark\":\"#34302c\",\"bgHover\":\"#4f4a44\",\"bgButton\":\"#413D38\",\"accent\":\"#C5BAA8\",\"hardwareRam\":\"#a39a8c\",\"hardwareGpu\":\"#797065\",\"textMain\":\"#dfdad2\",\"textMuted\":\"#9c9893\",\"border\":\"#dfdad2\",\"error\":\"#e06c75\"},"
+        printf "\"light\":{\"bgBase\":\"#d8cebe\",\"bgDark\":\"#c7bba8\",\"bgHover\":\"#b5a792\",\"bgButton\":\"#cfc3b1\",\"accent\":\"#6d5e4c\",\"hardwareRam\":\"#7d6f5d\",\"hardwareGpu\":\"#8f8271\",\"textMain\":\"#2b2623\",\"textMuted\":\"#635c55\",\"border\":\"#6d5e4c\",\"error\":\"#c94f58\"}}\n"
+      }
+    ' >"$tmp_out"
+    if [ -s "$tmp_out" ]; then
+      mv -f "$tmp_out" "$out_path"
+      return 0
+    fi
+    rm -f "$tmp_out"
+    return 1
+  fi
+
+  local -a prio_cmd=()
+  if [ "$low_prio" = "1" ]; then
+    prio_cmd=(nice -n 19 ionice -c 3)
+  fi
+
+  tmp_txt=$(mktemp) || {
+    rm -f "$tmp_out"
+    return 1
+  }
+  if ! "${prio_cmd[@]}" magick "$wall" -resize 64x64\! -depth 8 "txt:$tmp_txt" 2>/dev/null || [ ! -s "$tmp_txt" ]; then
+    rm -f "$tmp_txt" "$tmp_out"
+    return 1
+  fi
+
+  "${prio_cmd[@]}" awk -v wall="$wall" '
+function jsonEsc(str,    i, c, out) {
+    out = ""
+    for (i = 1; i <= length(str); i++) {
+        c = substr(str, i, 1)
+        if (c == "\\") out = out "\\\\"
+        else if (c == "\"") out = out "\\\""
+        else out = out c
+    }
+    return out
+}
 function hex2dec(h,    i, c, val, pos) {
     val = 0
     h = tolower(h)
@@ -637,15 +626,128 @@ END {
     l_textMute = hslToHex(H, 0.30, 0.32)
     l_border   = hslToHex(H, clamp(s_light_acc * 0.85, 0.42, 0.72), 0.38)
 
-    printf "{\"wallpaper\":\"%s\",\"isDark\":%s,\"wallIsDark\":%s,", wall, is_dark, is_dark
+    p_surface = (is_dark == "true") ? d_bgBase   : l_bgBase
+    p_fg      = (is_dark == "true") ? d_textMain : l_textMain
+    p_accent  = (is_dark == "true") ? d_accent   : l_accent
+
+    printf "{\"wallpaper\":\"%s\",\"isDark\":%s,\"wallIsDark\":%s,\"surface\":\"%s\",\"fg\":\"%s\",\"accent\":\"%s\",", jsonEsc(wall), is_dark, is_dark, p_surface, p_fg, p_accent
     printf "\"dark\":{\"bgBase\":\"%s\",\"bgDark\":\"%s\",\"bgHover\":\"%s\",\"bgButton\":\"%s\",\"accent\":\"%s\",\"hardwareRam\":\"%s\",\"hardwareGpu\":\"%s\",\"textMain\":\"%s\",\"textMuted\":\"%s\",\"border\":\"%s\",\"error\":\"#e06c75\"},", d_bgBase, d_bgDark, d_bgHover, d_bgButton, d_accent, d_ram, d_gpu, d_textMain, d_textMute, d_border
     printf "\"light\":{\"bgBase\":\"%s\",\"bgDark\":\"%s\",\"bgHover\":\"%s\",\"bgButton\":\"%s\",\"accent\":\"%s\",\"hardwareRam\":\"%s\",\"hardwareGpu\":\"%s\",\"textMain\":\"%s\",\"textMuted\":\"%s\",\"border\":\"%s\",\"error\":\"#c94f58\"}}\n", l_bgBase, l_bgDark, l_bgHover, l_bgButton, l_accent, l_ram, l_gpu, l_textMain, l_textMute, l_border
 }
-' "$TMP_TXT" >"$CACHE_JSON"
-rm -f "$TMP_TXT"
+' "$tmp_txt" >"$tmp_out"
+  rm -f "$tmp_txt"
 
-# 4. Sync external state files (only updating apps whose sync toggle is true)
+  if [ -s "$tmp_out" ]; then
+    mv -f "$tmp_out" "$out_path"
+    return 0
+  fi
+  rm -f "$tmp_out"
+  return 1
+}
+
+write_wallpaper_palette_cache() {
+  local wall="$1"
+  local low_prio="${2:-0}"
+  [ -f "$wall" ] || return 1
+  mkdir -p "$THUMB_CACHE_DIR"
+  local fname
+  fname=$(basename "$wall")
+  generate_palette_json "$wall" "$THUMB_CACHE_DIR/${fname}.palette.json" "$low_prio"
+}
+
+# --- MODE 0: Explicit Reset of External State Files (--reset-sync) ---
+if [ "$MODE_ARG" = "--reset-sync" ]; then
+  echo "# XeLiuShells: Reset to clean stub" >"$THEME_STATE_DIR/kitty.conf"
+  echo "# XeLiuShells: Reset to clean stub" >"$THEME_STATE_DIR/hypr-colors.conf"
+  echo "-- XeLiuShells: Reset to clean stub" >"$THEME_STATE_DIR/hypr-colors.lua"
+  cat <<'EOF' >"$THEME_STATE_DIR/nvim-palette.lua"
+-- XeLiuShells: Reset to clean stub
+return { enabled = false, apply_highlights = function() end }
+EOF
+  killall -USR1 kitty >/dev/null 2>&1 &
+  "$HYPR_HELPER" reload >/dev/null 2>&1 &
+  exit 0
+fi
+
+# --- MODE A: Polarity Toggle Only (--sync-only <true|false>) ---
+if [ "$MODE_ARG" = "--sync-only" ]; then
+  NEW_DARK="${2:-true}"
+  if [ -f "$CACHE_JSON" ]; then
+    TMP_JSON=$(mktemp)
+    jq --argjson d "$NEW_DARK" '.isDark = $d' "$CACHE_JSON" >"$TMP_JSON" && mv "$TMP_JSON" "$CACHE_JSON"
+    sync_external_themes "$CACHE_JSON"
+    cat "$CACHE_JSON"
+  fi
+  exit 0
+fi
+
+# --- MODE C: Cache Single Wallpaper Palette (--cache-one <wallpaper_path>) ---
+if [ "$MODE_ARG" = "--cache-one" ]; then
+  TARGET_WALL=$(expand_tilde "${2:-}")
+  if [ -z "$TARGET_WALL" ] || [ ! -f "$TARGET_WALL" ]; then
+    exit 1
+  fi
+  write_wallpaper_palette_cache "$TARGET_WALL" "1"
+  exit $?
+fi
+
+# --- MODE D: Batch Palette Cache Warm-Up (--warm-cache [--force] [wall_dir]) ---
+if [ "$MODE_ARG" = "--warm-cache" ]; then
+  shift
+  FORCE_CACHE=0
+  if [ "${1:-}" = "--force" ]; then
+    FORCE_CACHE=1
+    shift
+  fi
+  WALL_DIR=$(expand_tilde "${1:-$HOME/.config/quickshell/assets/wallpapers}")
+  if [ ! -d "$WALL_DIR" ]; then
+    WALL_DIR="$HOME/.config/quickshell/assets/wallpapers"
+  fi
+
+  mkdir -p "$THUMB_CACHE_DIR" "$(dirname "$PALETTE_LOCK_FILE")"
+  exec 9>"$PALETTE_LOCK_FILE"
+  if ! flock -n 9; then
+    exit 0
+  fi
+
+  while IFS= read -r -d '' img; do
+    fname=$(basename "$img")
+    out="$THUMB_CACHE_DIR/${fname}.palette.json"
+    if [ "$FORCE_CACHE" -eq 1 ] || [ ! -f "$out" ] || [ "$img" -nt "$out" ]; then
+      generate_palette_json "$img" "$out" "1" || true
+    fi
+  done < <(find -L "$WALL_DIR" -maxdepth 1 -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' \) -print0 2>/dev/null)
+  exit 0
+fi
+
+# --- MODE B: Full Wallpaper & Palette Generation ---
+WALL="$MODE_ARG"
+if [ -z "$WALL" ]; then
+  exit 1
+fi
+if [ ! -f "$WALL" ]; then
+  exit 1
+fi
+
+# 1. Fire the 60fps awww wallpaper transition immediately in the background
+awww img "$WALL" \
+  --transition-type grow \
+  --transition-pos 0.5,0.5 \
+  --transition-fps 60 \
+  --transition-duration 1.5 >/dev/null 2>&1 &
+
+# 2. Build palette atomically and mirror into per-wallpaper cache
+generate_palette_json "$WALL" "$CACHE_JSON" "0" || exit 1
+
+mkdir -p "$THUMB_CACHE_DIR"
+FILENAME=$(basename "$WALL")
+TMP_CACHE=$(mktemp "$THUMB_CACHE_DIR/.palette.tmp.XXXXXX")
+if [ -n "$TMP_CACHE" ]; then
+  cp -f "$CACHE_JSON" "$TMP_CACHE" && mv -f "$TMP_CACHE" "$THUMB_CACHE_DIR/${FILENAME}.palette.json"
+fi
+
+# 3. Sync external state files (only updating apps whose sync toggle is true)
 sync_external_themes "$CACHE_JSON"
 
-# 5. Output JSON to stdout so Quickshell updates immediately
+# 4. Output JSON to stdout so Quickshell updates immediately
 cat "$CACHE_JSON"

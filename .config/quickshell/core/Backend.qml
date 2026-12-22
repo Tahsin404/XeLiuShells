@@ -1,6 +1,7 @@
 // ~/.config/quickshell/core/Backend.qml
 pragma Singleton
 import QtQuick
+import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Services.Pipewire
 import Quickshell.Services.UPower
@@ -408,7 +409,7 @@ Item {
             onStreamFinished: {
                 let out = text.trim();
                 if (out.includes("INSTALLED_OK")) {
-                    backendEngine.reloadWallpapers();
+                    backendEngine.reloadWallpapers(false);
                     GlobalState.isWallpaperMode = true;
                 }
             }
@@ -729,9 +730,16 @@ Item {
         fetchWallpapersProcess.running = true;
     }
 
-    function reloadWallpapers() {
+    function getWallpaperDir() {
+        return (Config.paths && Config.paths.wallpaperDir) ? Config.paths.wallpaperDir : "~/.config/quickshell/assets/wallpapers";
+    }
+
+    function reloadWallpapers(forcePaletteRebuild) {
         if (GlobalState.wallpapersModel && !fetchWallpapersProcess.running) {
             fetchWallpapersProcess.running = true;
+        }
+        if (forcePaletteRebuild !== false) {
+            warmPaletteCache(true);
         }
         let polarityStr = GlobalState.darkTheme ? "true" : "false";
         backendEngine.run("$HOME/.config/quickshell/scripts/set_theme.sh --sync-only " + polarityStr);
@@ -741,9 +749,9 @@ Item {
         if (cleaned === "")
             return;
 
-        let wallDir = (Config.paths && Config.paths.wallpaperDir) ? Config.paths.wallpaperDir : "~/.config/quickshell/assets/wallpapers";
+        let wallDir = getWallpaperDir();
 
-        installWallpaperProcess.command = ["bash", "-c", "SRC=\"$1\"; " + "WALL_DIR=\"$2\"; " + "SRC=\"${SRC/#~/$HOME}\"; " + "WALL_DIR=\"${WALL_DIR/#~/$HOME}\"; " + "THUMB_DIR=\"$HOME/.cache/xeliushells/thumbs\"; " + "mkdir -p \"$WALL_DIR\" \"$THUMB_DIR\"; " + "if [ -f \"$SRC\" ]; then " + "  fname=$(basename \"$SRC\"); " + "  dest=\"$WALL_DIR/$fname\"; " + "  cp -f \"$SRC\" \"$dest\" && " + "  thumb=\"$THUMB_DIR/${fname}.jpg\"; " + "  (magick \"$dest\" -thumbnail 640x400^ -gravity center -extent 640x400 -quality 90 \"$thumb\" 2>/dev/null || cp \"$dest\" \"$thumb\") && " + "  (command -v notify-send >/dev/null 2>&1 && notify-send 'XeLiuShells' \"Installed wallpaper: $fname\" || true); " + "  echo 'INSTALLED_OK'; " + "else " + "  (command -v notify-send >/dev/null 2>&1 && notify-send -u critical 'XeLiuShells' \"File not found: $SRC\" || true); " + "  echo 'ERR_NOT_FOUND'; " + "fi", "--", cleaned, wallDir];
+        installWallpaperProcess.command = ["bash", "-c", "SRC=\"$1\"; " + "WALL_DIR=\"$2\"; " + "SRC=\"${SRC/#~/$HOME}\"; " + "WALL_DIR=\"${WALL_DIR/#~/$HOME}\"; " + "THUMB_DIR=\"$HOME/.cache/xeliushells/thumbs\"; " + "mkdir -p \"$WALL_DIR\" \"$THUMB_DIR\"; " + "if [ -f \"$SRC\" ]; then " + "  fname=$(basename \"$SRC\"); " + "  dest=\"$WALL_DIR/$fname\"; " + "  cp -f \"$SRC\" \"$dest\" && " + "  thumb=\"$THUMB_DIR/${fname}.jpg\"; " + "  (magick \"$dest\" -thumbnail 640x400^ -gravity center -extent 640x400 -quality 90 \"$thumb\" 2>/dev/null || cp \"$dest\" \"$thumb\") && " + "  (\"$HOME/.config/quickshell/scripts/set_theme.sh\" --cache-one \"$dest\" >/dev/null 2>&1 || true) && " + "  (command -v notify-send >/dev/null 2>&1 && notify-send 'XeLiuShells' \"Installed wallpaper: $fname\" || true); " + "  echo 'INSTALLED_OK'; " + "else " + "  (command -v notify-send >/dev/null 2>&1 && notify-send -u critical 'XeLiuShells' \"File not found: $SRC\" || true); " + "  echo 'ERR_NOT_FOUND'; " + "fi", "--", cleaned, wallDir];
         installWallpaperProcess.running = true;
     }
 
@@ -930,6 +938,145 @@ Item {
         id: brightnessSetProc
     }
 
+    // --- 6. RUNTIME LIQUID GLASS ENGINE (hyprglass; optional, 0.92 alpha fallback) ---
+    readonly property var glassBackoffMs: [0, 1000, 2000, 4000, 8000, 16000, 30000, 60000, 120000, 300000]
+    property int glassRetryIndex: 0
+    property bool glassRunActive: false
+    property bool glassRerunPending: false
+
+    Process {
+        id: glassProbeProc
+        command: ["hyprctl", "eval", 'if hl.plugin and hl.plugin.hyprglass then return "PRESENT" else error("NO_PLUGIN") end']
+        onExited: (exitCode, exitStatus) => {
+            if (exitCode === 0) {
+                glassConfigProc.running = true;
+            } else {
+                backendEngine.finishGlassRun(false);
+            }
+        }
+    }
+
+    Process {
+        id: glassConfigProc
+        command: ["hyprctl", "eval", 'hl.plugin.hyprglass.config({ layers = { enabled = true } })']
+        onExited: (exitCode, exitStatus) => {
+            if (exitCode === 0) {
+                glassLayerProc.running = true;
+            } else {
+                backendEngine.finishGlassRun(false);
+            }
+        }
+    }
+
+    Process {
+        id: glassLayerProc
+        command: ["hyprctl", "eval", 'hl.plugin.hyprglass.layer("quickshell", { preset = "ui", mask_threshold = 0.2 })']
+        onExited: (exitCode, exitStatus) => {
+            backendEngine.finishGlassRun(exitCode === 0);
+        }
+    }
+
+    Timer {
+        id: glassRetryTimer
+        repeat: false
+        onTriggered: backendEngine.requestGlassRun(false)
+    }
+
+    Timer {
+        id: glassReloadDebounceTimer
+        interval: 500
+        repeat: false
+        onTriggered: backendEngine.requestGlassRun(true)
+    }
+
+    Connections {
+        target: Hyprland
+        function onRawEvent(event) {
+            if (event && event.name === "configreloaded") {
+                glassReloadDebounceTimer.restart();
+            }
+        }
+    }
+
+    function requestGlassRun(resetBackoff) {
+        if (glassRunActive) {
+            if (resetBackoff) {
+                glassRetryTimer.stop();
+                glassRerunPending = true;
+            }
+            return;
+        }
+        if (resetBackoff) {
+            glassRetryTimer.stop();
+            glassRetryIndex = 0;
+        }
+        if (glassRetryIndex >= glassBackoffMs.length) {
+            return;
+        }
+        glassRunActive = true;
+        glassRerunPending = false;
+        glassProbeProc.running = true;
+    }
+
+    function finishGlassRun(success) {
+        let attemptNum = glassRetryIndex + 1;
+        glassRunActive = false;
+
+        if (glassRerunPending) {
+            glassRerunPending = false;
+            requestGlassRun(true);
+            return;
+        }
+
+        Theme.glassActive = !!success;
+
+        if (success) {
+            glassRetryTimer.stop();
+            glassRetryIndex = 0;
+        } else {
+            glassRetryIndex = attemptNum;
+            if (glassRetryIndex < glassBackoffMs.length) {
+                glassRetryTimer.interval = glassBackoffMs[glassRetryIndex];
+                glassRetryTimer.restart();
+            }
+        }
+    }
+
+    // --- 7. PER-WALLPAPER PALETTE CACHE WARM-UP ---
+    property bool paletteForceRerunPending: false
+
+    Process {
+        id: paletteWarmupProc
+        onExited: (exitCode, exitStatus) => {
+            if (backendEngine.paletteForceRerunPending) {
+                backendEngine.paletteForceRerunPending = false;
+                backendEngine.warmPaletteCache(true);
+            }
+        }
+    }
+
+    Timer {
+        id: paletteWarmupTimer
+        interval: 2000
+        repeat: false
+        onTriggered: backendEngine.warmPaletteCache(false)
+    }
+
+    function warmPaletteCache(force) {
+        paletteWarmupTimer.stop();
+        if (paletteWarmupProc.running) {
+            if (force) {
+                paletteForceRerunPending = true;
+            }
+            return;
+        }
+        paletteForceRerunPending = false;
+        let scriptPath = Config.homeDir + "/.config/quickshell/scripts/set_theme.sh";
+        let wallDir = getWallpaperDir();
+        paletteWarmupProc.command = force ? ["bash", scriptPath, "--warm-cache", "--force", wallDir] : ["bash", scriptPath, "--warm-cache", wallDir];
+        paletteWarmupProc.running = true;
+    }
+
     // Initialize media & theme states on startup
     Component.onCompleted: {
         void (Config.ready);
@@ -940,6 +1087,8 @@ Item {
         if (Config.ready) {
             syncClipboardWatchers();
         }
+        requestGlassRun(true);
+        paletteWarmupTimer.start();
     }
 
     // Abstracted setter functions for the UI Sliders to call
