@@ -1,2 +1,5 @@
 HardwareControls HardwareControls.qml
 MprisPlayer MprisPlayer.qml
+MediaIcon MediaIcon.qml
+WavySeekbar WavySeekbar.qml
+AppAudioMixer AppAudioMixer.qml

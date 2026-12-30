@@ -106,14 +106,28 @@ Item {
     readonly property color surface: bgBase
     readonly property color fg: textMain
     readonly property color glass: Qt.rgba(surface.r, surface.g, surface.b, glassAlpha)
+    readonly property color glassFrostTop: isDark ? Qt.rgba(fg.r, fg.g, fg.b, 0.08) : Qt.rgba(1.0, 1.0, 1.0, 0.38)
+    readonly property color glassFrostBottom: Qt.rgba(surface.r, surface.g, surface.b, 0.16)
     readonly property color rimTop: isDark ? Qt.rgba(fg.r, fg.g, fg.b, 0.24) : Qt.rgba(1.0, 1.0, 1.0, 0.72)
+    readonly property color rimMid: Qt.rgba(fg.r, fg.g, fg.b, 0.14)
     readonly property color rimBottom: Qt.rgba(fg.r, fg.g, fg.b, 0.10)
+    readonly property color rimHover: isDark ? Qt.rgba(fg.r, fg.g, fg.b, 0.36) : Qt.rgba(1.0, 1.0, 1.0, 0.92)
+    readonly property color glassInsetTop: Qt.rgba(fg.r, fg.g, fg.b, 0.22)
+    readonly property color glassInsetBottom: Qt.rgba(0.0, 0.0, 0.0, 0.18)
+    readonly property color shadowDeep: Qt.rgba(0.0, 0.0, 0.0, 0.56)
+    readonly property color shadowSoft: Qt.rgba(0.0, 0.0, 0.0, 0.34)
+    readonly property color thumbShadow: Qt.rgba(0.0, 0.0, 0.0, 0.45)
+    readonly property color accentGlow: Qt.rgba(accent.r, accent.g, accent.b, 0.30)
     readonly property color raise: Qt.rgba(fg.r, fg.g, fg.b, 0.08)
     readonly property color raise2: Qt.rgba(fg.r, fg.g, fg.b, 0.14)
     readonly property color line: Qt.rgba(fg.r, fg.g, fg.b, 0.14)
     readonly property color dim: Qt.rgba(fg.r, fg.g, fg.b, 0.66)
     readonly property color ink: (0.299 * accent.r + 0.587 * accent.g + 0.114 * accent.b) > 0.55 ? "#1c1814" : "#f4efe6"
     readonly property color danger: "#e39a86"
+    readonly property color dangerSoft: Qt.rgba(danger.r, danger.g, danger.b, 0.16)
+    readonly property color dangerTrack: Qt.rgba(danger.r, danger.g, danger.b, 0.65)
+    readonly property color seekTrack: Qt.rgba(fg.r, fg.g, fg.b, 0.22)
+    readonly property color backdropScrim: Qt.rgba(0.0, 0.0, 0.0, 0.08)
 
     function updateFromData(data, useDark) {
         if (!data)

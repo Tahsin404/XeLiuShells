@@ -1,448 +1,410 @@
 // ~/.config/quickshell/widgets/media/HardwareControls.qml
 import QtQuick
-import QtQuick.Layouts
-import QtQuick.Controls
+import QtQuick.Effects
 import "../../core"
 
 Item {
     id: root
+
     property bool isExpanded: false
     property bool isHovered: false
-    property bool compactMode: false
+    property bool isPlaying: false
+    property bool hasPlayers: false
 
-    readonly property bool enableMuteButton: true
-    readonly property bool enableMutedHandleTint: true
-    readonly property bool enableHandleWheelVolume: true
+    readonly property bool effectiveMuted: GlobalState.volumeMuted || (GlobalState.currentVolume >= 0.0 && Math.round(GlobalState.currentVolume * 100) === 0)
+    readonly property real shownVol: hoverVolSlider.dragging ? hoverVolSlider.dragVal : Math.max(0.0, GlobalState.currentVolume)
+    readonly property real visualVolRatio: effectiveMuted ? 0.0 : shownVol
 
-    // Allows the parent wrapper to know if a slider is actively being dragged
-    property bool isSliderActive: root.compactMode ? (compactVolSlider.pressed || compactVolSlider.hovered || compactMuteMouse.containsMouse || (GlobalState.hasBrightness && (compactBrightSlider.pressed || compactBrightSlider.hovered))) : (volSlider.pressed || volSlider.hovered || volMuteMouse.containsMouse || (GlobalState.hasBrightness && (brightSlider.pressed || brightSlider.hovered)))
+    // Keeps parent hover open while interacting with hover controls
+    readonly property bool isSliderActive: hoverVolSlider.dragging || hoverVolMouse.containsMouse || hoverMuteMouse.containsMouse || (GlobalState.hasBrightness && (hoverBrightSlider.dragging || hoverBrightMouse.containsMouse))
 
-    opacity: isExpanded ? 0 : 1
-    Behavior on opacity {
-        NumberAnimation {
-            duration: 200
-        }
-    }
-
+    // --- LAYER A: REST 3-ICON STACK (34x92 — unchanged 1.0x) ---
     Item {
-        id: leftHandle
-        width: 40
-        height: parent.height
+        id: restLayer
+        width: 34
+        height: 92
         anchors.left: parent.left
-
-        Rectangle {
-            anchors.centerIn: parent
-            width: 12
-            height: 56
-            radius: 5
-            color: root.isHovered ? "transparent" : ((root.enableMutedHandleTint && GlobalState.volumeMuted) ? Theme.error : Theme.accent)
-        }
-
-        WheelHandler {
-            enabled: root.enableHandleWheelVolume && !root.isExpanded
-            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-            onWheel: event => {
-                let delta = event.angleDelta.y > 0 ? 0.05 : -0.05;
-                let base = GlobalState.currentVolume >= 0.0 ? GlobalState.currentVolume : 0.0;
-                let next = Math.max(0.0, Math.min(1.0, base + delta));
-                GlobalState.currentVolume = next;
-                Backend.setVolume(next);
-            }
-        }
-    }
-
-    Item {
-        anchors.left: leftHandle.right
-        anchors.right: parent.right
-        anchors.rightMargin: 25
         anchors.verticalCenter: parent.verticalCenter
-        height: parent.height
-        visible: !root.compactMode
 
-        opacity: root.isHovered ? 1 : 0
+        opacity: (root.isHovered || root.isExpanded) ? 0.0 : 1.0
+        visible: opacity > 0.0
+
         Behavior on opacity {
-            NumberAnimation {
-                duration: 250
+            SequentialAnimation {
+                PauseAnimation {
+                    duration: (root.isHovered || root.isExpanded) ? 0 : 90
+                }
+                NumberAnimation {
+                    duration: (root.isHovered || root.isExpanded) ? 90 : 140
+                }
             }
         }
 
-        RowLayout {
+        // Top: Music note (accent when playing)
+        MediaIcon {
+            anchors.top: parent.top
+            anchors.topMargin: 13
+            anchors.horizontalCenter: parent.horizontalCenter
+            name: "note"
+            size: 14
+            color: (root.isPlaying && root.hasPlayers) ? Theme.accent : Theme.dim
+        }
+
+        // Middle: 3 alternating EQ bars matching board periods & phase offsets
+        Item {
+            id: eqBox
             anchors.centerIn: parent
-            height: parent.height - 30
-            spacing: 40
+            width: 11
+            height: 12
 
-            // VOLUME SLIDER
-            ColumnLayout {
-                Layout.fillHeight: true
-                spacing: 15
+            readonly property bool eqActive: root.isPlaying && root.hasPlayers && !root.effectiveMuted
+            property real elapsed: 0.0
 
-                Slider {
-                    id: volSlider
-                    Layout.fillHeight: true
-                    Layout.alignment: Qt.AlignHCenter
-                    orientation: Qt.Vertical
-                    from: 0
-                    to: 1
-                    topPadding: 15
-                    bottomPadding: 15
+            function triPulse(t, period, offset, peakFrac, minH, maxH) {
+                let u = ((t - offset) % period + period) % period / period;
+                let norm = u < peakFrac ? (u / peakFrac) : ((1.0 - u) / (1.0 - peakFrac));
+                let eased = 0.5 - 0.5 * Math.cos(norm * Math.PI);
+                return minH + (maxH - minH) * eased;
+            }
 
-                    value: Math.max(0.0, GlobalState.currentVolume)
+            FrameAnimation {
+                running: eqBox.eqActive && !root.isHovered && !root.isExpanded
+                onTriggered: eqBox.elapsed += Math.min(0.05, frameTime)
+            }
 
-                    Connections {
-                        target: GlobalState
-                        function onCurrentVolumeChanged() {
-                            if (!volSlider.pressed && GlobalState.currentVolume >= 0.0) {
-                                volSlider.value = GlobalState.currentVolume;
-                            }
-                        }
-                    }
-
-                    //2. Write to the system only on user interaction
-                    onMoved: {
-                        GlobalState.currentVolume = value;
-                        Backend.setVolume(value);
-                    }
-
-                    // RESTORED: Thick pill background with inner groove
-                    background: Rectangle {
-                        x: volSlider.leftPadding + (volSlider.availableWidth - width) / 2
-                        y: 0
-                        implicitWidth: 46
-                        implicitHeight: 150
-                        width: implicitWidth
-                        height: volSlider.height
-                        radius: width / 2
-                        color: Theme.bgDark
-
-                        Rectangle {
-                            anchors.centerIn: parent
-                            width: 16
-                            height: volSlider.availableHeight
-                            radius: width / 2
-                            color: Theme.bgBase
-
-                            Rectangle {
-                                width: parent.width
-                                height: volSlider.position * parent.height
-                                color: Theme.textMain
-                                radius: width / 2
-                                anchors.bottom: parent.bottom
-                            }
-                        }
-                    }
-
-                    handle: Rectangle {
-                        x: volSlider.leftPadding + (volSlider.availableWidth - width) / 2
-                        y: volSlider.topPadding + volSlider.visualPosition * (volSlider.availableHeight - height)
-                        implicitWidth: 24
-                        implicitHeight: 24
-                        radius: 12
-                        color: volSlider.pressed ? Theme.accent : Theme.textMain
-                        border.color: Theme.bgDark
-                        border.width: 2
-                    }
-                }
-
-                // RESTORED: Bottom Icon Container
-                Rectangle {
-                    Layout.alignment: Qt.AlignHCenter
-                    width: 46
-                    height: 46
-                    radius: 23
-                    color: Theme.bgDark
-                    border.color: (root.enableMuteButton && GlobalState.volumeMuted) ? Theme.error : Theme.accent
-                    border.width: 2
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: (root.enableMuteButton && GlobalState.volumeMuted) ? "" : ""
-                        color: (root.enableMuteButton && GlobalState.volumeMuted) ? Theme.error : Theme.textMain
-                        font.family: Theme.fontName
-                        font.pixelSize: 18
-                    }
-
-                    MouseArea {
-                        id: volMuteMouse
-                        anchors.fill: parent
-                        enabled: root.enableMuteButton && root.isHovered && !root.isExpanded
-                        hoverEnabled: root.enableMuteButton
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: Backend.run("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle")
+            Rectangle {
+                x: 0
+                anchors.bottom: parent.bottom
+                width: 2
+                radius: 1
+                color: eqBox.eqActive ? Theme.accent : Theme.dim
+                height: eqBox.eqActive ? eqBox.triPulse(eqBox.elapsed, 0.92, 0.0, 0.50, 3.0, 10.0) : 3.0
+                Behavior on height {
+                    enabled: !eqBox.eqActive
+                    NumberAnimation {
+                        duration: 220
                     }
                 }
             }
 
-            // BRIGHTNESS SLIDER
-            ColumnLayout {
-                Layout.fillHeight: true
-                spacing: 15
-                visible: GlobalState.hasBrightness
-
-                Slider {
-                    id: brightSlider
-                    Layout.fillHeight: true
-                    Layout.alignment: Qt.AlignHCenter
-                    orientation: Qt.Vertical
-                    from: 0
-                    to: 1
-                    value: GlobalState.currentBrightness
-                    enabled: GlobalState.hasBrightness
-
-                    topPadding: 15
-                    bottomPadding: 15
-
-                    onMoved: Backend.setBrightness(Math.round(value * 100) + "%")
-
-                    // RESTORED: Thick pill background with inner groove
-                    background: Rectangle {
-                        x: brightSlider.leftPadding + (brightSlider.availableWidth - width) / 2
-                        y: 0
-                        implicitWidth: 46
-                        implicitHeight: 150
-                        width: implicitWidth
-                        height: brightSlider.height
-                        radius: width / 2
-                        color: Theme.bgDark
-
-                        Rectangle {
-                            anchors.centerIn: parent
-                            width: 16
-                            height: brightSlider.availableHeight
-                            radius: width / 2
-                            color: Theme.bgBase
-
-                            Rectangle {
-                                width: parent.width
-                                height: brightSlider.position * parent.height
-                                color: Theme.textMain
-                                radius: width / 2
-                                anchors.bottom: parent.bottom
-                            }
-                        }
-                    }
-
-                    handle: Rectangle {
-                        x: brightSlider.leftPadding + (brightSlider.availableWidth - width) / 2
-                        y: brightSlider.topPadding + brightSlider.visualPosition * (brightSlider.availableHeight - height)
-                        implicitWidth: 24
-                        implicitHeight: 24
-                        radius: 12
-                        color: brightSlider.pressed ? Theme.accent : Theme.textMain
-                        border.color: Theme.bgDark
-                        border.width: 2
-                    }
-                }
-
-                // RESTORED: Bottom Icon Container
-                Rectangle {
-                    Layout.alignment: Qt.AlignHCenter
-                    width: 46
-                    height: 46
-                    radius: 23
-                    color: Theme.bgDark
-                    border.color: Theme.accent
-                    border.width: 2
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: ""
-                        color: Theme.textMain
-                        font.family: Theme.fontName
-                        font.pixelSize: 18
+            Rectangle {
+                x: 4.5
+                anchors.bottom: parent.bottom
+                width: 2
+                radius: 1
+                color: eqBox.eqActive ? Theme.accent : Theme.dim
+                height: eqBox.eqActive ? eqBox.triPulse(eqBox.elapsed, 1.08, -0.36, 0.45, 4.0, 12.0) : 3.0
+                Behavior on height {
+                    enabled: !eqBox.eqActive
+                    NumberAnimation {
+                        duration: 220
                     }
                 }
             }
+
+            Rectangle {
+                x: 9
+                anchors.bottom: parent.bottom
+                width: 2
+                radius: 1
+                color: eqBox.eqActive ? Theme.accent : Theme.dim
+                height: eqBox.eqActive ? eqBox.triPulse(eqBox.elapsed, 0.86, -0.68, 0.55, 3.0, 8.0) : 3.0
+                Behavior on height {
+                    enabled: !eqBox.eqActive
+                    NumberAnimation {
+                        duration: 220
+                    }
+                }
+            }
+        }
+
+        // Bottom: Speaker (danger + slashed when muted)
+        MediaIcon {
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 13
+            anchors.horizontalCenter: parent.horizontalCenter
+            name: root.effectiveMuted ? "spkOff" : "spkOn"
+            size: 14
+            color: root.effectiveMuted ? Theme.danger : Theme.fg
+            opacity: root.effectiveMuted ? 1.0 : 0.85
         }
     }
 
-    // [OPTIONAL: Compact Horizontal Hover Layout]
+    // --- LAYER B: HOVER HORIZONTAL AUDIO PILL (254x52 desktop; 254x88 laptop UNVERIFIED — unchanged 1.0x) ---
     Item {
-        anchors.fill: parent
-        anchors.leftMargin: 16
-        anchors.rightMargin: 16
-        visible: root.compactMode
+        id: hoverLayer
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
+        width: 254
+        height: GlobalState.hasBrightness ? 88 : 52
 
-        opacity: root.isHovered ? 1 : 0
+        opacity: (root.isHovered && !root.isExpanded) ? 1.0 : 0.0
+        visible: opacity > 0.0
+
         Behavior on opacity {
-            NumberAnimation {
-                duration: 250
+            SequentialAnimation {
+                PauseAnimation {
+                    duration: (root.isHovered && !root.isExpanded) ? 90 : 0
+                }
+                NumberAnimation {
+                    duration: (root.isHovered && !root.isExpanded) ? 160 : 100
+                }
             }
         }
 
-        ColumnLayout {
+        Column {
+            anchors.left: parent.left
+            anchors.leftMargin: 9
+            anchors.right: parent.right
+            anchors.rightMargin: 14
             anchors.verticalCenter: parent.verticalCenter
-            width: parent.width
-            spacing: 12
+            spacing: 6
 
-            // COMPACT VOLUME ROW
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 10
+            // Row 1: Volume (exact board geometry)
+            Item {
+                width: parent.width
+                height: 34
 
                 Rectangle {
-                    Layout.preferredWidth: 36
-                    Layout.preferredHeight: 36
-                    radius: 18
-                    color: Theme.bgDark
-                    border.color: (root.enableMuteButton && GlobalState.volumeMuted) ? Theme.error : Theme.accent
-                    border.width: 2
+                    id: hoverMuteBtn
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 34
+                    height: 34
+                    radius: 17
+                    color: root.effectiveMuted ? Theme.dangerSoft : (hoverMuteMouse.containsMouse ? Theme.raise2 : Theme.raise)
 
-                    Text {
-                        anchors.centerIn: parent
-                        text: (root.enableMuteButton && GlobalState.volumeMuted) ? "" : ""
-                        color: (root.enableMuteButton && GlobalState.volumeMuted) ? Theme.error : Theme.textMain
-                        font.family: Theme.fontName
-                        font.pixelSize: 15
+                    Behavior on color {
+                        ColorAnimation {
+                            duration: 150
+                        }
                     }
 
-                    // [OPTIONAL: Clickable Mute Button (Compact)]
+                    MediaIcon {
+                        anchors.centerIn: parent
+                        name: root.effectiveMuted ? "spkOff" : "spkOn"
+                        size: 15
+                        color: root.effectiveMuted ? Theme.danger : Theme.fg
+                    }
+
                     MouseArea {
-                        id: compactMuteMouse
+                        id: hoverMuteMouse
                         anchors.fill: parent
-                        enabled: root.enableMuteButton && root.isHovered && !root.isExpanded
-                        hoverEnabled: root.enableMuteButton
+                        enabled: root.isHovered && !root.isExpanded
+                        hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: Backend.run("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle")
                     }
                 }
 
-                Slider {
-                    id: compactVolSlider
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 32
-                    orientation: Qt.Horizontal
-                    from: 0
-                    to: 1
-                    leftPadding: 6
-                    rightPadding: 6
-                    value: Math.max(0.0, GlobalState.currentVolume)
+                Item {
+                    id: hoverVolSlider
+                    anchors.left: hoverMuteBtn.right
+                    anchors.leftMargin: 10
+                    anchors.right: hoverVolPct.left
+                    anchors.rightMargin: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    height: 26
 
-                    Connections {
-                        target: GlobalState
-                        function onCurrentVolumeChanged() {
-                            if (!compactVolSlider.pressed && GlobalState.currentVolume >= 0.0) {
-                                compactVolSlider.value = GlobalState.currentVolume;
+                    property bool dragging: false
+                    property real dragVal: Math.max(0.0, GlobalState.currentVolume)
+
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        height: 5
+                        radius: 2.5
+                        color: Theme.raise2
+
+                        Rectangle {
+                            width: Math.max(0, Math.min(parent.width, root.visualVolRatio * parent.width))
+                            height: parent.height
+                            radius: 2.5
+                            color: root.effectiveMuted ? Theme.dangerTrack : Theme.accent
+                        }
+
+                        Item {
+                            width: 12
+                            height: 12
+                            anchors.verticalCenter: parent.verticalCenter
+                            x: Math.max(0, Math.min(parent.width, root.visualVolRatio * parent.width)) - 6
+
+                            RectangularShadow {
+                                anchors.fill: parent
+                                offset: Qt.vector2d(0, 2)
+                                radius: 6
+                                blur: 6
+                                spread: 0
+                                color: Theme.thumbShadow
+                            }
+
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: 6
+                                color: Theme.fg
                             }
                         }
                     }
 
-                    onMoved: {
-                        GlobalState.currentVolume = value;
-                        Backend.setVolume(value);
-                    }
+                    MouseArea {
+                        id: hoverVolMouse
+                        anchors.fill: parent
+                        enabled: root.isHovered && !root.isExpanded
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
 
-                    background: Rectangle {
-                        x: compactVolSlider.leftPadding
-                        y: compactVolSlider.topPadding + (compactVolSlider.availableHeight - height) / 2
-                        width: compactVolSlider.availableWidth
-                        height: 10
-                        radius: 5
-                        color: Theme.bgDark
-
-                        Rectangle {
-                            width: compactVolSlider.visualPosition * parent.width
-                            height: parent.height
-                            radius: 5
-                            color: (root.enableMuteButton && GlobalState.volumeMuted) ? Theme.textMuted : Theme.textMain
+                        function applyVol(mx) {
+                            let r = Math.max(0.0, Math.min(1.0, mx / Math.max(1, width)));
+                            hoverVolSlider.dragVal = r;
+                            GlobalState.currentVolume = r;
+                            Backend.setVolume(r);
+                            if (r > 0.0 && GlobalState.volumeMuted) {
+                                GlobalState.volumeMuted = false;
+                                Backend.run("wpctl set-mute @DEFAULT_AUDIO_SINK@ 0");
+                            }
                         }
-                    }
 
-                    handle: Rectangle {
-                        x: compactVolSlider.leftPadding + compactVolSlider.visualPosition * (compactVolSlider.availableWidth - width)
-                        y: compactVolSlider.topPadding + (compactVolSlider.availableHeight - height) / 2
-                        implicitWidth: 18
-                        implicitHeight: 18
-                        radius: 9
-                        color: compactVolSlider.pressed ? Theme.accent : Theme.textMain
-                        border.color: Theme.bgDark
-                        border.width: 2
+                        onPressed: mouse => {
+                            hoverVolSlider.dragging = true;
+                            applyVol(mouse.x);
+                        }
+                        onPositionChanged: mouse => {
+                            if (pressed)
+                                applyVol(mouse.x);
+                        }
+                        onReleased: hoverVolSlider.dragging = false
+                        onCanceled: hoverVolSlider.dragging = false
                     }
                 }
 
                 Text {
-                    Layout.preferredWidth: 38
+                    id: hoverVolPct
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 34
                     horizontalAlignment: Text.AlignRight
-                    text: Math.round(compactVolSlider.value * 100) + "%"
-                    color: (root.enableMuteButton && GlobalState.volumeMuted) ? Theme.textMuted : Theme.textMain
-                    font.family: Theme.fontName
+                    text: Math.round(root.shownVol * 100) + "%"
+                    color: root.effectiveMuted ? Theme.danger : Theme.fg
+                    font.family: Theme.fontMono
                     font.pixelSize: 12
-                    font.bold: true
+                    font.weight: Font.Normal
                 }
             }
 
-            // COMPACT BRIGHTNESS ROW (Laptops only)
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 10
+            // Row 2: Brightness (Laptops only — UNVERIFIED on desktop)
+            Item {
+                width: parent.width
+                height: 30
                 visible: GlobalState.hasBrightness
 
                 Rectangle {
-                    Layout.preferredWidth: 36
-                    Layout.preferredHeight: 36
-                    radius: 18
-                    color: Theme.bgDark
-                    border.color: Theme.accent
-                    border.width: 2
+                    id: hoverBrightIcon
+                    anchors.left: parent.left
+                    anchors.leftMargin: 2
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 30
+                    height: 30
+                    radius: 15
+                    color: Theme.raise
 
-                    Text {
+                    MediaIcon {
                         anchors.centerIn: parent
-                        text: ""
-                        color: Theme.textMain
-                        font.family: Theme.fontName
-                        font.pixelSize: 15
+                        name: "sun"
+                        size: 14
+                        color: Theme.fg
                     }
                 }
 
-                Slider {
-                    id: compactBrightSlider
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 32
-                    orientation: Qt.Horizontal
-                    from: 0
-                    to: 1
-                    leftPadding: 6
-                    rightPadding: 6
-                    value: GlobalState.currentBrightness
-                    enabled: GlobalState.hasBrightness
+                Item {
+                    id: hoverBrightSlider
+                    anchors.left: hoverBrightIcon.right
+                    anchors.leftMargin: 12
+                    anchors.right: hoverBrightPct.left
+                    anchors.rightMargin: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    height: 24
 
-                    onMoved: Backend.setBrightness(Math.round(value * 100) + "%")
+                    property bool dragging: false
+                    property real dragVal: GlobalState.currentBrightness
+                    readonly property real shownVal: dragging ? dragVal : GlobalState.currentBrightness
 
-                    background: Rectangle {
-                        x: compactBrightSlider.leftPadding
-                        y: compactBrightSlider.topPadding + (compactBrightSlider.availableHeight - height) / 2
-                        width: compactBrightSlider.availableWidth
-                        height: 10
-                        radius: 5
-                        color: Theme.bgDark
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        height: 5
+                        radius: 2.5
+                        color: Theme.raise2
 
                         Rectangle {
-                            width: compactBrightSlider.visualPosition * parent.width
+                            width: Math.max(0, Math.min(parent.width, hoverBrightSlider.shownVal * parent.width))
                             height: parent.height
-                            radius: 5
-                            color: Theme.textMain
+                            radius: 2.5
+                            color: Theme.accent
+                        }
+
+                        Item {
+                            width: 12
+                            height: 12
+                            anchors.verticalCenter: parent.verticalCenter
+                            x: Math.max(0, Math.min(parent.width, hoverBrightSlider.shownVal * parent.width)) - 6
+
+                            RectangularShadow {
+                                anchors.fill: parent
+                                offset: Qt.vector2d(0, 2)
+                                radius: 6
+                                blur: 6
+                                spread: 0
+                                color: Theme.thumbShadow
+                            }
+
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: 6
+                                color: Theme.fg
+                            }
                         }
                     }
 
-                    handle: Rectangle {
-                        x: compactBrightSlider.leftPadding + compactBrightSlider.visualPosition * (compactBrightSlider.availableWidth - width)
-                        y: compactBrightSlider.topPadding + (compactBrightSlider.availableHeight - height) / 2
-                        implicitWidth: 18
-                        implicitHeight: 18
-                        radius: 9
-                        color: compactBrightSlider.pressed ? Theme.accent : Theme.textMain
-                        border.color: Theme.bgDark
-                        border.width: 2
+                    MouseArea {
+                        id: hoverBrightMouse
+                        anchors.fill: parent
+                        enabled: GlobalState.hasBrightness && root.isHovered && !root.isExpanded
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+
+                        function applyBright(mx) {
+                            let r = Math.max(0.0, Math.min(1.0, mx / Math.max(1, width)));
+                            hoverBrightSlider.dragVal = r;
+                            GlobalState.currentBrightness = r;
+                            Backend.setBrightness(Math.round(r * 100) + "%");
+                        }
+
+                        onPressed: mouse => {
+                            hoverBrightSlider.dragging = true;
+                            applyBright(mouse.x);
+                        }
+                        onPositionChanged: mouse => {
+                            if (pressed)
+                                applyBright(mouse.x);
+                        }
+                        onReleased: hoverBrightSlider.dragging = false
+                        onCanceled: hoverBrightSlider.dragging = false
                     }
                 }
 
                 Text {
-                    Layout.preferredWidth: 38
+                    id: hoverBrightPct
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 34
                     horizontalAlignment: Text.AlignRight
-                    text: Math.round(compactBrightSlider.value * 100) + "%"
-                    color: Theme.textMain
-                    font.family: Theme.fontName
+                    text: Math.round(hoverBrightSlider.shownVal * 100) + "%"
+                    color: Theme.fg
+                    font.family: Theme.fontMono
                     font.pixelSize: 12
-                    font.bold: true
+                    font.weight: Font.Normal
                 }
             }
         }

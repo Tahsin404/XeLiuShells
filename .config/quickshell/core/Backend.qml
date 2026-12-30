@@ -938,18 +938,27 @@ Item {
         id: brightnessSetProc
     }
 
-    // --- 6. RUNTIME LIQUID GLASS ENGINE (hyprglass; optional, 0.92 alpha fallback) ---
+    // --- 6. LIQUID GLASS ENGINE (Config.ui.glassMode: "off" | "runtime" | "external") ---
     readonly property var glassBackoffMs: [0, 1000, 2000, 4000, 8000, 16000, 30000, 60000, 120000, 300000]
     property int glassRetryIndex: 0
     property bool glassRunActive: false
     property bool glassRerunPending: false
+    property bool glassAppliedByRuntime: false
+
+    function currentGlassMode() {
+        if (!Config.ui || !Config.ui.glassMode)
+            return "off";
+        let m = String(Config.ui.glassMode).trim().toLowerCase();
+        return (m === "runtime" || m === "external") ? m : "off";
+    }
 
     Process {
         id: glassProbeProc
         command: ["hyprctl", "eval", 'if hl.plugin and hl.plugin.hyprglass then return "PRESENT" else error("NO_PLUGIN") end']
         onExited: (exitCode, exitStatus) => {
-            if (exitCode === 0) {
-                glassConfigProc.running = true;
+            if (exitCode === 0 && backendEngine.currentGlassMode() === "runtime") {
+                backendEngine.glassAppliedByRuntime = true;
+                glassEnableProc.running = true;
             } else {
                 backendEngine.finishGlassRun(false);
             }
@@ -957,11 +966,11 @@ Item {
     }
 
     Process {
-        id: glassConfigProc
+        id: glassEnableProc
         command: ["hyprctl", "eval", 'hl.plugin.hyprglass.config({ layers = { enabled = true } })']
         onExited: (exitCode, exitStatus) => {
-            if (exitCode === 0) {
-                glassLayerProc.running = true;
+            if (exitCode === 0 && backendEngine.currentGlassMode() === "runtime") {
+                glassThresholdProc.running = true;
             } else {
                 backendEngine.finishGlassRun(false);
             }
@@ -969,11 +978,16 @@ Item {
     }
 
     Process {
-        id: glassLayerProc
-        command: ["hyprctl", "eval", 'hl.plugin.hyprglass.layer("quickshell", { preset = "ui", mask_threshold = 0.2 })']
+        id: glassThresholdProc
+        command: ["hyprctl", "eval", 'hl.plugin.hyprglass.config({ layers = { mask_threshold = 0.45 } })']
         onExited: (exitCode, exitStatus) => {
             backendEngine.finishGlassRun(exitCode === 0);
         }
+    }
+
+    Process {
+        id: glassRestoreProc
+        command: ["hyprctl", "reload"]
     }
 
     Timer {
@@ -992,13 +1006,53 @@ Item {
     Connections {
         target: Hyprland
         function onRawEvent(event) {
-            if (event && event.name === "configreloaded") {
+            if (event && event.name === "configreloaded" && Config.ready && backendEngine.currentGlassMode() === "runtime") {
                 glassReloadDebounceTimer.restart();
             }
         }
     }
 
+    Connections {
+        target: Config
+        function onReadyChanged() {
+            if (Config.ready) {
+                backendEngine.syncLiquidGlass();
+            }
+        }
+    }
+
+    Connections {
+        target: Config.ui
+        function onGlassModeChanged() {
+            backendEngine.syncLiquidGlass();
+        }
+    }
+
+    function syncLiquidGlass() {
+        if (!Config.ready || !Config.ui)
+            return;
+        let mode = currentGlassMode();
+        if (mode === "runtime") {
+            requestGlassRun(true);
+        } else {
+            glassRetryTimer.stop();
+            glassReloadDebounceTimer.stop();
+            glassRetryIndex = 0;
+            glassRerunPending = false;
+            Theme.glassActive = (mode === "external");
+            if (glassAppliedByRuntime && !glassRunActive) {
+                glassAppliedByRuntime = false;
+                if (!glassRestoreProc.running) {
+                    glassRestoreProc.running = true;
+                }
+            }
+        }
+    }
+
     function requestGlassRun(resetBackoff) {
+        if (!Config.ready || currentGlassMode() !== "runtime") {
+            return;
+        }
         if (glassRunActive) {
             if (resetBackoff) {
                 glassRetryTimer.stop();
@@ -1021,6 +1075,21 @@ Item {
     function finishGlassRun(success) {
         let attemptNum = glassRetryIndex + 1;
         glassRunActive = false;
+
+        let mode = currentGlassMode();
+        if (mode !== "runtime") {
+            glassRerunPending = false;
+            glassRetryTimer.stop();
+            glassRetryIndex = 0;
+            Theme.glassActive = (mode === "external");
+            if (glassAppliedByRuntime) {
+                glassAppliedByRuntime = false;
+                if (!glassRestoreProc.running) {
+                    glassRestoreProc.running = true;
+                }
+            }
+            return;
+        }
 
         if (glassRerunPending) {
             glassRerunPending = false;
@@ -1086,8 +1155,8 @@ Item {
         loadKeybinds();
         if (Config.ready) {
             syncClipboardWatchers();
+            syncLiquidGlass();
         }
-        requestGlassRun(true);
         paletteWarmupTimer.start();
     }
 

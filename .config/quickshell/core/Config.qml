@@ -133,6 +133,7 @@ Item {
                 property string clockFormat: "h:mm AP"
                 property string dateFormat: "ddd, d MMM"
                 property int iconSize: 18
+                property string glassMode: "off"
             }
 
             property JsonObject localization: JsonObject {
